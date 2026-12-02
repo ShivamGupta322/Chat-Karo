@@ -1322,11 +1322,11 @@ background page, so actions were driven by in-page script), all four services he
   nearby-rooms and the owner's two own accounts; browser storage empty.
 
 ## ADR-021 — Revoke the old room's membership on move
-**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
+**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. **The restart residual is closed by ADR-022 (3f-3): see ADR-022; its U1-A overrides U2-A below for absent users at a restart.** Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
 **Context:** Rooms are members-only and every successful `POST /api/locate` made the caller a `member` of the cell's room, but nothing took the membership away. A user who walked through ten cells stayed a member (and could rejoin, and read the 24 h MAM) of all ten. The product rule is "you are in the room of the cell you are in".
 
 **Decisions (user, 2026-11-24):**
-- **U1-A restart residual: ETS now.** The user to room mapping lives in ETS. A restart of geo_service forgets it; slice 3f-3 ("membership reconciliation on start": Mongo `rooms` x `listRoomAffiliations`, pending revokes, loaded rooms only) follows right after. Until then at most one stale membership per user who moves after a restart. Do not claim "one membership per user" unconditionally before 3f-3.
+- **U1-A restart residual: ETS now.** The user to room mapping lives in ETS. A restart of geo_service forgets it; slice 3f-3 follows right after and reconciles the loaded rooms on start and on load (ADR-022; it replaced the originally planned "Mongo `rooms` x `listRoomAffiliations`" design, see ADR-022 Decision 1). Until 3f-3 landed at most one stale membership per user who moves after a restart.
 - **U2-A last membership kept.** The membership of the room the user is in stays after sign-out, location off or "Start over", until their next move. Phase 4 adds membership expiry (N hours after the last locate) and idle room deletion. No `POST /api/leave` now.
 - **U3-A same identity, two tabs, different cells (dev picker only).** Last locate wins. The older tab shows "removed" plus "Join again"; there is no automatic re-locate (an automatic re-locate would ping-pong between the tabs).
 
@@ -1361,7 +1361,7 @@ background page, so actions were driven by in-page script), all four services he
 
 **Residuals:**
 - The profile options live only in the running `httpc_manager`; inets restarts a crashed manager without them (`httpc_profile_sup.erl:107`), so after such a crash the profile falls back to the defaults and the cross-user queuing returns (still bounded by the 5 s call timeout) until geo_service restarts. Follow-up: re-apply the options when the manager restarts.
-- A restart of geo_service forgets the table: at most one stale membership per user who moves afterwards, until slice 3f-3.
+- A restart of geo_service forgets the table: see ADR-022 (reconciled on start, on load and after a `geo_membership` restart).
 - The last membership stays until the next move (U2-A); Phase 4 expiry.
 - Same identity in two tabs with different dev-picker cells: the last locate wins (U3-A).
 - Each revoke rewrites the room row and its affiliations. A revoke after a MongooseIM restart adds up to four admin calls (load, then set NONE), all within the 8 s deadline; lock waits end in 503, not in a hang.
@@ -1406,3 +1406,84 @@ driven by in-page script (the pane ran as a background page):**
 - AC13 (cleanup): the three test rooms loaded through the owner and deleted, the three test accounts removed, their profiles and the
   Mongo room docs deleted; `muc_room_aff` = the three lobby rows; `listUsers` = alice, bob, nearby-rooms and the owner's two own
   accounts; browser storage empty.
+
+
+## ADR-022 — Membership reconciliation on start and on load
+**Status:** Accepted (Phase 3, slice 3f-3, 2026-12-01). Closes the restart residual of ADR-021 (U1-A of 3f-2: "a restart of geo_service forgets the table"). Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-020 (restart trap, room owner, load sequence) and ADR-021 (tracker, lock, `revoke/3`, `format_status/1`).
+**Context:** The user to room mapping of ADR-021 lives in ETS and is lost when geo_service or its `geo_membership` owner restarts. After that, a user who is a `member` of a cell room geo_service no longer knows about keeps the membership (and the 24 h MAM access, and the right to rejoin) when they move on. MongooseIM cannot answer "which rooms is this user a member of", so geo_service has to look at the rooms.
+
+**Decisions (user, 2026-12-01):**
+- **U1-A untracked memberships found at a restart.** Present members are adopted as "current" (their next move revokes the room through the normal ADR-021 path); absent members are revoked. This **overrides U2-A of ADR-021 for absent users at restart time**: the membership "kept until the next move" survives a restart only for users who are in that room right now. A user who signed out or switched location off before the restart loses it at the restart. On a fresh page load the client locates anyway; a reconnect-rejoin costs one invisible extra request through the ADR-020 recovery path. Rejected: B (record absent members as pending revokes only: nothing happens for users who never return, more code), C (revoke every untracked member: every connected user sees "removed" at each deploy), D (revoke after a grace period: converges to A).
+- **U2-A unloaded rooms are reconciled when geo_service loads them.** A membership in an unloaded room is inert (join gives `not-allowed`, MAM `not_found`). It revives when geo_service loads the room, so `geo_room_access:load_room/3` tells the reconciler. Residual: in the milliseconds to seconds between the load and the reconcile a stale member could join. Rejected: B (load every room from Mongo `rooms` at startup: 4+ calls per room, rooms stay loaded, misses rooms older than 7 days), C (leave inert: a stale membership revives whenever someone else locates into that room).
+- **U3-A a `geo_membership` restart also triggers a sweep.** Its table is empty again, so it asks the reconciler for a sweep from `init/1`.
+
+**Decision:**
+1. **Source of truth: MongooseIM `listRooms`, not Mongo `rooms`.** One call as the room-owner account lists every loaded room regardless of TTL, with no Mongo dependency. Unloaded rooms are inert and are handled on load (U2-A). Rejected: Postgres (internal schema coupling), abusing the RSM `first` field with `limit=1`.
+2. **Per-member rule under the member's lock, a pure `decide/3`:** tracked with `current = R` -> keep; tracked elsewhere -> revoke R (requeue R as pending when the revoke fails); untracked and an occupant of R -> adopt R (`geo_membership:adopt/2`, inserts only when there is no row); untracked and not an occupant -> revoke (U1-A); untracked and the occupancy is unknown -> skip (fail safe). The occupancy (`listRoomUsers`) is read **inside the lock, right before deciding**, one call per untracked candidate.
+3. **`geo_reconcile` (new, supervised gen_server)**, child between `geo_membership` and `geo_http`, `permanent`, shutdown 5000, registered name `geo_reconcile`. `init/1` only arms a timer (`reconcile_start_delay_ms`, default 5000, app env, validated by `geo_config:reconcile/0`, 0..3 600 000): startup and readiness never wait for it. One FIFO, deduplicated queue of room JIDs (at most 4096; beyond that one `reconcile_queue_full` warning with the count dropped, per full-queue streak). Producers: (a) a sweep (`listRooms` -> enqueue every cell room), (b) `room_loaded/1`, cast by `geo_room_access:load_room/3` after a successful create + configure (never on the fast path or after a failed load), (c) `request_sweep/0`, cast by `geo_membership:init/1` (a no-op at first boot: a cast to an unregistered name is silent, so there is no start-order dependency). The queue is drained one admin call ("unit") per `work` message with a 20 ms pause, so at most one admin call is in flight. Each member unit has a **4000 ms deadline** (lock wait plus calls), so a live `/api/locate` (8 s) always gets the lock. Admin calls use the dedicated httpc profile with `min(5000, time left)` timeouts and none below 250 ms.
+4. **Failure and backoff.** `unavailable` from `listRooms` or inside a room: the room goes back to the front of the queue and is retried after `backoff_ms(N) = 5000 * 2^(N-1)`, capped at 300 000 ms, reset on success; one `reconcile_deferred` warning per unavailability streak. Other `listRooms` errors back off the same way and log `reconcile_failed`. A busy lock is counted and skipped. `room_not_found` meanwhile (the room was unloaded) drops the room (inert). Everything is idempotent.
+5. **Guards.** Only rooms with `geo_cell:parse_room_id/1` ok and the MUC domain are read (the lobby and foreign rooms get no `listRoomAffiliations` call at all); only the `MEMBER` affiliation; only users `u` + 32 lowercase hex at the XMPP domain (`geo_auth:valid_sub/1`, now exported) and never the owner; revokes go through `geo_room_access:revoke/3` (its own cell guard is the second layer).
+6. **Process privacy** (as ADR-021 D6). Admin responses carry user and room JIDs. The reconciler never logs them nor an exit reason: events hold atoms and counts, the public functions wrap calls in `try ... catch exit:_`, every callback is guarded to the bare exit `reconcile_failed`, `format_status/1` reduces the state to counts (`queued`, `attempt`, `sweeping`), `message` and `reason` become `redacted`, `log` is empty. A raising admin call inside a member unit is caught, counted as `failed`, and only the exception class is logged. Tests: `sys:get_status/1`, a forced crash, and every captured event scanned for JIDs and rooms.
+7. **Logging.** `reconcile_done` (notice) once per sweep when the queue drains, with integers `rooms, members, kept, adopted, revoked, failed, busy, skipped`; `reconcile_deferred` (warning, `retry_in_ms`); `reconcile_failed` (warning, `step` in `list_rooms | list_members | list_occupants | adopt | unit`, `reason` an atom); `reconcile_queue_full` (warning, `dropped`). Revoke failures keep `room_revoke_failed`; an owner failure keeps `membership_tracking_failed`. An on-load reconcile logs nothing when it succeeds. The `unit` step is the catch-all for an exception inside a member unit.
+8. **Phase 4 boundary.** Start, on-load and owner-restart only; no periodic sweep. Phase 4 expiry can feed "expired (user, room)" units into the same queue.
+
+**Verified facts (MongooseIM 6.2.1; release source in the container, read-only CLI and psql):**
+1. Admin schema (`priv/graphql/schemas/admin/muc.gql`, types in `global/muc.gql`): `listRooms(mucDomain: DomainName!, from: JID!, limit, index): MUCRoomsPayload{rooms: [MUCRoomDesc!], count, index, first, last}`, `MUCRoomDesc{jid!, title!, private, usersNumber}`; `listRoomUsers(room: BareJID!): [MUCRoomUser!]`, `MUCRoomUser{jid (nullable), nick!, role!}`; `listRoomAffiliations(room: BareJID!, affiliation: MUCAffiliation): [MUCRoomAffiliation!]`, `MUCRoomAffiliation{jid!, affiliation!}`.
+2. **`listRooms` returns loaded rooms only**: `mod_muc_api:get_rooms/4` (:67-78) goes through `mod_muc:get_vh_rooms/2` (:978-1026), which merges online rooms with every persistent room (`mod_muc_rdbms:get_rooms/2` :158-167, N+1 SQL), then `mod_muc_api:room_to_item/3` (:451-460) keeps an entry only if it is a pid answering `get_disco_item` within **100 ms**: unloaded entries are silently dropped. The RSM `count/first/last` are computed before that filter (live: `rooms: [], count: 1, first: "lobby"`), so they are never used.
+3. A loaded room is listed to `from` only if it is public or `from` is an occupant, admin or owner (`mod_muc_room.erl:3866`, :1198). Our rooms are `public=false` and owned by the room-owner account, so `from` is the owner's bare JID (live: accepted). That a loaded `g7_` room is listed is from source only until the live evidence below.
+4. `listRoomAffiliations` sees loaded rooms only (`get_room_affiliations/2` :305-314, `room_users_aff/1` :555-561, no restore; live `room_not_found` on the unloaded lobby). The type filter compares the normalised value (`format_affs` :563-567), so the list is fetched **unfiltered** and `MEMBER` is kept by geo_service.
+5. `listRoomUsers` returns full occupant JIDs (`get_room_users/1` :241-247, `to_user_map(U, true)`), loaded rooms only; only `jid` is selected.
+6. ADR-021 facts hold: `setUserAffiliation` works on loaded rooms only; NONE kicks matched occupants with 321 and deletes the `muc_room_aff` row; NONE for a non-occupant member sends no presence (inferred from the same code).
+7. Rooms stay loaded until MongooseIM restarts (`hibernated_room_timeout` infinity), so after a geo_service-only restart every room loaded since MongooseIM started is visible to `listRooms`. After a MongooseIM restart all rooms are unloaded and memberships inert, but they revive as soon as geo_service loads the room for anyone.
+8. Data at the time of writing (counts only): `muc_rooms` 1 row (lobby), `muc_room_aff` 3 rows (owner and 2 members). Nothing to migrate.
+
+**Residuals:**
+- `listRooms` silently drops a loaded room that does not answer within 100 ms and costs N+1 SQL per call (once per sweep). A dropped room waits for the next sweep or the next load. Revisit before Phase 6 or with 3g.
+- A few-ms race between the occupancy read and `set_none`: a user rejoining in that window sees "removed" and "Join again". Accepted.
+- Dev edge (same identity, two tabs, different cells, untracked at the restart): an arbitrary room is adopted and the other revoked.
+- A unit holds a user's lock for at most 4 s; a live locate for that user waits at most that long and is never undone (the reconciler re-reads `current/1` under the lock).
+- The first sweep after a long deployment may issue many revokes: serial and paced (20 ms apart).
+- On-load casts may burst after a MongooseIM restart: deduplicated, capped at 4096.
+- The fake `listRooms` lists loaded rooms whatever `from` is; real MongooseIM hides rooms without our owner (none exist).
+- MongooseIM `loglevel` must stay `warning` or stricter (ADR-021 fact 8).
+- Between the load of a room and its reconcile a stale member can join (U2-A residual); the window is the queue delay (about 20 ms) plus one `listRoomAffiliations` call.
+
+**Consequences:**
+- New: `geo_reconcile.erl`; `geo_xmpp_admin` gains `list_rooms/4`, `list_members/3`, `list_occupants/3` (+ `*_request`, `parse_*`); `geo_membership` gains `adopt/2` and requests a sweep from `init/1`; `geo_room_access:load_room/3` casts `room_loaded/1`; `geo_auth:valid_sub/1` is exported; `geo_config:reconcile/0`; app env `reconcile_start_delay_ms` (default in `geo_service.app.src`, not in `sys.config.src` or `.env`). No web change, no new dependency, no MongooseIM change, no `.env` change.
+- Test double: `geo_fake_mim` answers `listRooms`, `listRoomAffiliations` and `listRoomUsers` from its ETS (loaded rooms, affiliations, occupants), a revoke removes the user's occupants of that room (the 321 kick), and it has the modes `list_503` and `users_garbage` plus the helpers `put_aff/2`, `load_room/1`, `set_occupant/2`, `occupants/1`, `clear_state/0`. The CT suites that start the app set `reconcile_start_delay_ms` to 3 600 000; `geo_locate_SUITE` stops the reconciler child outside its `reconcile` group so that on-load reconciles do not add admin calls to the exact call sequences the other cases assert.
+- Proposed CLAUDE.md additions (user-owned): "geo_service reconciles cell-room memberships on start and whenever it loads a room (`geo_reconcile`). Every room load goes through `geo_room_access:load_room/3`; never load or grant a room by another path." "Admin API responses that list occupants or affiliations carry user JIDs: never log them (same rule as request bodies)." Optional command: `MSYS_NO_PATHCONV=1 docker compose exec geo_service /opt/geo_service/bin/geo_service eval 'geo_reconcile:sweep_now().'` runs a reconciliation by hand (prints counts only).
+
+### Live evidence (3f-3)
+**2026-12-02, rebuilt geo_service image, all four services healthy; API + XMPP driven by the scratchpad script with fresh
+`/api/session` identities (credentials in scratchpad files, never printed, deleted afterwards):**
+- AC6 + AC7 in one geo_service restart. X located at B and never joined (absent); Y located at B and joined (present). Before:
+  `listRoomAffiliations B` = owner, X MEMBER, Y MEMBER. `docker compose restart geo_service` → 16 s later one
+  `reconcile_done` with `rooms: 1, members: 2, revoked: 1, adopted: 1, kept: 0, failed: 0, busy: 0, skipped: 0`;
+  `listRoomAffiliations B` = owner + Y only; X's `muc_room_aff` count 0, Y's 1. No 321 was observed while Y's script session was
+  alive (about 60 s or more after joining); 98 s after joining Y moved to C → 200, B revoked by the normal 3f-2 path (B = owner only,
+  `listRoomUsers B` = `[]`, so Y's session had already ended by then), Y's count 1. Adoption is proven by the reconcile counts, by B
+  still listing Y after the sweep (a 321 is only sent on NONE), and by the revoke on the move (only possible if B was Y's current room).
+  - The script's 321 assertion on that move failed. Two reruns: with a 2 s wait the script receives the 321; with a 75 s idle wait and
+    no restart it does not, so the script's idle XMPP session ends within about a minute even though it answers XEP-0199 pings. Not a
+    reconciler effect; the cause is not established (possibly a WebSocket-level idle timeout racing mod_ping's 60 s interval). Follow-up
+    on the ROADMAP: investigate before user testing, since the web client sends no periodic traffic either.
+- AC8 (whole-stack restart, reconcile on load). X located at B; `docker compose restart mongooseim geo_service`; X locates C → 200,
+  X has 2 rows (the stale B, inert in the unloaded room, plus C). Y locates B (slow path loads B) → within about 4 s
+  (including polling) `listRoomAffiliations B` = owner + Y only; X back to 1 row.
+- AC9: `mongooseimctl muc listRooms --mucDomain muc.chaterl.localhost --from nearby-rooms@chaterl.localhost` →
+  `rooms: [{jid: "g7_<cell>@muc.chaterl.localhost", title: "g7_<cell>", private: true, usersNumber: 0}, … (2 loaded rooms)],
+  count: 4, first: "g7_<cell>", last: "lobby"`. Loaded `g7_` rooms are listed to the owner; `count`/`last` include unloaded rooms
+  (fact 2), so they are not used.
+- AC10: `stop mongooseim`, `restart geo_service` → health 200, ready 200 (start 16:26:58); one `reconcile_deferred retry_in_ms: 5000`
+  (16:27:06); after `start mongooseim`, `reconcile_done` at 16:27:21 (`rooms: 0`, since the MongooseIM restart unloaded every room).
+  RestartCount 0.
+- AC11: `muc_room_aff` for `lobby` unchanged after every test (alice member, bob member, nearby-rooms owner).
+- AC12: geo_service logs (317 lines) 0 hits for the A/B/C cell-centre digits, `g7_`, `eyJ`, `xp1_`, `muc.chaterl`,
+  `room_revoke_failed`, `membership_`, `reconcile_failed`, `reconcile_queue_full`, `locate_crashed`; the test localparts appear only
+  in their `session_created` lines. Every `reconcile_*` line carries counts and atoms only (4 × `reconcile_done`,
+  2 × `reconcile_deferred`: 16:25:28 from the AC8 whole-stack restart, where geo_service came up before MongooseIM was ready, and
+  16:27:06 from AC10). MongooseIM `muc_admin_query` 0.
+- Residual found in review: if `settle` fails (owner down) on a slow-path locate, the on-load reconcile can revoke that user before
+  they join; the client's ADR-020 recovery heals it with one extra locate.
+- AC13: the three test rooms loaded through the owner and deleted, both test accounts removed, their profiles and the Mongo room docs
+  deleted; `muc_room_aff` = the three lobby rows; `listUsers` = alice, bob, nearby-rooms and the owner's two own accounts.

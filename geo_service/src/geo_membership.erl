@@ -14,13 +14,13 @@
 %% Privacy: this process's state and messages hold user-to-room links. Nothing here logs
 %% either, format_status/1 reduces the state to counts, and every callback converts an
 %% unexpected failure into a bare atom exit so that no exit reason can embed a JID or a room.
-%% The table is lost on a restart (ADR-021: at most one stale membership per user who moves
-%% afterwards; slice 3f-3 closes that).
+%% The table is lost on a restart; geo_reconcile (ADR-022) rebuilds it: init/1 asks it for a
+%% sweep, which adopts the users who are in a room right now (adopt/2) and revokes the rest.
 -module(geo_membership).
 -behaviour(gen_server).
 
 -export([start_link/0]).
--export([acquire/2, release/1, settle/2, requeue/2, current/1]).
+-export([acquire/2, release/1, settle/2, requeue/2, current/1, adopt/2]).
 -export([settle_entry/2, requeue_entry/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 -export_type([entry/0]).
@@ -87,6 +87,18 @@ requeue(UserJid, Rooms) ->
         exit:_ -> {error, unavailable}
     end.
 
+%% Record Room as the user's current room only if the user has no row (ADR-022: a user found
+%% in a room after a restart). An existing row is never changed.
+-spec adopt(UserJid :: binary(), Room :: binary()) -> ok | {error, exists | unavailable}.
+adopt(UserJid, Room) ->
+    try gen_server:call(?MODULE, {adopt, UserJid, Room}) of
+        ok -> ok;
+        {error, exists} -> {error, exists};
+        _ -> {error, unavailable}
+    catch
+        exit:_ -> {error, unavailable}
+    end.
+
 %% Read in the caller (the table is protected, reads are public).
 -spec current(UserJid :: binary()) -> {ok, binary()} | none.
 current(UserJid) ->
@@ -134,6 +146,10 @@ dedupe([H | T], Acc) ->
 -spec init([]) -> {ok, state()}.
 init([]) ->
     ?TABLE = ets:new(?TABLE, [protected, named_table, set, {read_concurrency, true}]),
+    %% The table is empty again: ask the reconciler to rebuild it (ADR-022). A cast to a process
+    %% that is not registered yet (first boot) is a silent no-op, so there is no start-order
+    %% dependency.
+    ok = geo_reconcile:request_sweep(),
     {ok, #{locks => #{}, monitors => #{}}}.
 
 -spec handle_call(term(), gen_server:from(), state()) ->
@@ -145,6 +161,10 @@ handle_call({settle, User, Room}, _From, State) ->
         {Entry, Revoke} = settle_entry(lookup(User), Room),
         true = insert(User, Entry),
         {reply, {ok, Revoke}, State}
+    end);
+handle_call({adopt, User, Room}, _From, State) ->
+    guarded(fun() ->
+        {reply, do_adopt(User, Room), State}
     end);
 handle_call({requeue, User, Rooms}, _From, State) ->
     guarded(fun() -> {reply, do_requeue(User, Rooms), State} end);
@@ -221,6 +241,13 @@ lookup(User) ->
 -spec insert(binary(), entry()) -> true.
 insert(User, #{current := Current, pending := Pending}) ->
     ets:insert(?TABLE, {User, Current, Pending}).
+
+-spec do_adopt(binary(), binary()) -> ok | {error, exists}.
+do_adopt(User, Room) ->
+    case ets:insert_new(?TABLE, {User, Room, []}) of
+        true -> ok;
+        false -> {error, exists}
+    end.
 
 -spec do_requeue(binary(), [binary()]) -> ok | {error, unavailable}.
 do_requeue(User, Rooms) ->

@@ -65,15 +65,15 @@ Carry-forward for the next slices (from the 2a/2a+ reviews):
 - [x] Slice 3f-2: revoke the old room's membership on move (supervised ETS owner of user → last room; set the old
       room to NONE after the new grant), and decide what to do with memberships already in `muc_room_aff`
       (ADR-021, verified live 2026-11-25; none existed in dev, manual cleanup SQL in ADR-021)
-- [ ] Slice 3f-3: membership reconciliation on start (Mongo `rooms` × `listRoomAffiliations` → pending revokes), so a
-      geo_service restart no longer leaves one stale membership per user who moves afterwards (ADR-021 residual)
+- [x] Slice 3f-3: membership reconciliation on start, on load and after a `geo_membership` restart (MongooseIM `listRooms` ×
+      `listRoomAffiliations`, present members adopted, absent revoked; ADR-022, verified live 2026-12-02)
 - [ ] Slice 3g: opaque room names (keyed hash of the cell) to close the ADR-020 residuals: stored room names listed
       by disco after a MongooseIM restart, occupant counts via room disco#info, the room-existence oracle
 - [x] Slice 3e-1: `POST /api/session/renew` (server, ADR-019, verified live 2026-11-21)
 - [x] Slice 3e-2: client identity (Welcome, device credential, token manager; verified live 2026-11-21)
 - [x] Client switches to `/api/locate` for room assignment (3e-3: only the cell centre is sent, server-assigned rooms, ADR-019, verified live 2026-11-22)
 - **Demo:** rooms assigned by the server, recorded in MongoDB. Verified live 2026-11-22 (ADR-019 "Live evidence (3e-3)");
-  the phase closes once the MUC lockdown follow-ups (3f-3, 3g) land.
+  the phase closes once slice 3g (opaque room names) lands.
 
 Carry-forward from 3e-3:
 - Hidden-tab reconnects leave stream-management nick ghosts (`name-2`) until the old session times out. Resume the
@@ -101,6 +101,18 @@ Carry-forward from 3f-2 (ADR-021):
 - Re-apply the admin httpc profile options when inets restarts its `httpc_manager`; add
   `geo_xmpp_admin:stop_http_profile/0` so the profile name lives in one place; a unit test with a raising `settle/2`.
 - Investigate the intermittent `mc_server` noproc crash report seen once by `logs_contain_no_coordinates` (round 1 of 3f-2).
+
+Carry-forward from 3f-3 (ADR-022):
+- **Priority, before user testing:** an idle raw XMPP client that answers XEP-0199 pings dropped in under 75 s (ADR-022 live
+  evidence). Check the 6.2.1 `mod_websockets` `timeout` default against mod_ping's `ping_interval = 60`; log close code/time and
+  server ping times from a script; leave a visible web tab idle in a quiet room for 3 minutes and watch for reconnects. Fix options:
+  `mod_websockets` `timeout` above the ping interval, `ping_rate`, a lower `ping_interval`, or a ~30 s client keepalive (ADR-010
+  amendment or new ADR).
+- `geo_reconcile`: treat deadline exhaustion after a late lock grant as `busy`, not `unavailable` (no false `reconcile_deferred`,
+  no queue backoff); no double `rooms` count on re-list; tag timer messages with their ref; don't reset `attempt` in `listed/2`
+  while a room backoff is armed; define `sweep_now` mid-sweep semantics; tidy `geo_auth` duplicate comment.
+- Scale: `listRooms` costs N+1 SQL on MongooseIM and drops rooms that don't answer within 100 ms; revisit before Phase 6 or with 3g.
+- Phase 4: feed membership expiry into the reconcile queue (ADR-022 D8); keep idle `deleteRoom` consistent with the tracker.
 
 ## Phase 4 — Room lifecycle & movement
 - [ ] `geo_room` process per active cell with idle shutdown under `geo_room_sup`

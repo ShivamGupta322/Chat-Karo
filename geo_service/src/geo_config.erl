@@ -23,7 +23,16 @@
     parse_admin_user/1,
     parse_admin_password/1
 ]).
--export_type([listen/0, mongo/0, mongo_seed/0, mongo_key/0, session_cfg/0, session_key/0]).
+-export([reconcile/0]).
+-export_type([
+    listen/0,
+    mongo/0,
+    mongo_seed/0,
+    mongo_key/0,
+    session_cfg/0,
+    session_key/0,
+    reconcile_cfg/0
+]).
 
 -type listen() :: #{ip := inet:ip4_address(), port := inet:port_number()}.
 %% "host:port" strings, as the mongodb driver wants them.
@@ -53,6 +62,7 @@
     | mim_admin_user
     | mim_admin_password
     | xmpp_room_owner.
+-type reconcile_cfg() :: #{start_delay_ms := 0..3600000}.
 -type session_cfg() :: #{
     jwt_secret := binary(),
     xmpp_domain := binary(),
@@ -338,6 +348,16 @@ session() ->
                 password => Password
             }
         }}
+    end.
+
+%% Delay before geo_reconcile's first sweep (ADR-022). Integer milliseconds in 0..3600000; the
+%% default (5000) is the application env default in geo_service.app.src. Errors name the key only.
+-spec reconcile() ->
+    {ok, reconcile_cfg()} | {error, {bad_config, reconcile_start_delay_ms}}.
+reconcile() ->
+    case application:get_env(geo_service, reconcile_start_delay_ms, 5000) of
+        N when is_integer(N), N >= 0, N =< 3600000 -> {ok, #{start_delay_ms => N}};
+        _ -> {error, {bad_config, reconcile_start_delay_ms}}
     end.
 
 %% The MUC service domain: muc.<domain>, as hard-coded in mongooseim.toml.tmpl (host = "muc.@HOST@")

@@ -50,6 +50,16 @@
     slow_user_503_releases_lock/1,
     slow_user_does_not_block_others/1,
     owner_restart_forgets/1,
+    reconcile_revokes_absent_after_restart/1,
+    reconcile_adopts_present_then_move_revokes/1,
+    reconcile_unknown_memberships/1,
+    reconcile_tracked_stale_room/1,
+    reconcile_skips_unloaded/1,
+    reconcile_on_load/1,
+    reconcile_races_live_locate/1,
+    reconcile_list_users_fail_safe/1,
+    reconcile_mim_down_at_boot/1,
+    reconcile_owner_restart_sweeps/1,
     logs_contain_no_coordinates/1
 ]).
 %% logger handler callback
@@ -60,6 +70,8 @@
 -define(ADMIN_USER, "admin").
 -define(ADMIN_PASSWORD, "ct-admin-password").
 -define(DOMAIN, "chaterl.localhost").
+%% The cell room of the A/B sentinels.
+-define(ROOM_A, <<"g7_u4pruyd@muc.chaterl.localhost">>).
 -define(HANDLER, geo_locate_ct_capture).
 -define(BODY_200,
     <<"{\"cell\":\"u4pruyd\",\"precision\":7,\"range\":\"block\",\"room_jid\":\"g7_u4pruyd@muc.chaterl.localhost\"}">>
@@ -124,6 +136,7 @@ all() ->
         slow_user_503_releases_lock,
         slow_user_does_not_block_others,
         owner_restart_forgets,
+        {group, reconcile},
         {group, mongo_down},
         {group, crash_injection},
         logs_contain_no_coordinates
@@ -132,6 +145,18 @@ all() ->
 groups() ->
     [
         {mongo_down, [], [mongo_unavailable_503]},
+        {reconcile, [], [
+            reconcile_revokes_absent_after_restart,
+            reconcile_adopts_present_then_move_revokes,
+            reconcile_unknown_memberships,
+            reconcile_tracked_stale_room,
+            reconcile_skips_unloaded,
+            reconcile_on_load,
+            reconcile_races_live_locate,
+            reconcile_list_users_fail_safe,
+            reconcile_mim_down_at_boot,
+            reconcile_owner_restart_sweeps
+        ]},
         {crash_injection, [], [
             crash_in_cell_for,
             crash_function_clause_with_args,
@@ -198,13 +223,25 @@ end_per_group(mongo_down, Config) ->
     start_app(hosts(), ?config(fake_port, Config)),
     wait_ready(15000),
     ok;
+end_per_group(reconcile, Config) ->
+    %% some cases restarted the application with a short start delay
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config)),
+    wait_ready(15000),
+    ok;
 end_per_group(_Group, _Config) ->
     ok.
 
-init_per_testcase(_Case, Config) ->
+init_per_testcase(Case, Config) ->
+    IsReconcile = lists:member(Case, reconcile_cases()),
+    ok = ensure_reconciler(IsReconcile),
     delete_all_rooms(),
     ok = geo_fake_mim:set_mode(ok),
     ok = geo_fake_mim:reset(),
+    case IsReconcile of
+        true -> ok = geo_fake_mim:clear_state();
+        false -> ok
+    end,
     [{log_mark, length(geo_fake_mim:log_events())} | Config].
 
 %% meck is node-global: always unload, whatever the case did.
@@ -920,7 +957,305 @@ logs_contain_no_coordinates(_Config) ->
     ),
     %% No Cowboy crash line and no crash report for a request process.
     lists:foreach(fun(T) -> nomatch = string:find(T, "had its request process") end, Texts),
-    [] = [E || #{msg := {report, #{label := {proc_lib, crash}}}} = E <- Events].
+    %% The Mongo driver's own processes may log a noproc crash while the application is stopped
+    %% (the reconcile group restarts it several times); they are still covered by the text scans
+    %% above.
+    [] = [
+        E
+     || #{msg := {report, #{label := {proc_lib, crash}, report := [Info | _]}}} = E <- Events,
+        not lists:member(geo_mongo_topology, proplists:get_value(ancestors, Info, []))
+    ],
+    [] = [E || #{msg := {report, #{label := {proc_lib, crash}, report := []}}} = E <- Events].
+
+%%% Reconciliation (ADR-022) ----------------------------------------------------------------
+%% The reconciler runs only in these cases (init_per_testcase stops it elsewhere, so that the
+%% exact admin call sequences asserted by the other cases are not disturbed by on-load
+%% reconciles). The fake keeps loaded rooms, affiliations and occupants across an application
+%% restart, like MongooseIM does across a geo_service restart; geo_membership's table is lost.
+
+%% A member of a loaded room that geo_service does not track and who is not in the room is
+%% revoked after a restart.
+reconcile_revokes_absent_after_restart(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    restart_app(Config, 3600000),
+    none = geo_membership:current(UserJid),
+    ok = geo_fake_mim:reset_calls(),
+    {ok, #{revoked := Revoked, adopted := 0}} = geo_reconcile:sweep_now(),
+    true = Revoked >= 1,
+    [] = geo_fake_mim:affs(UserJid),
+    [#{vars := #{<<"room">> := RoomA, <<"user">> := UserJid}}] =
+        [Call || #{op := set_none} = Call <- geo_fake_mim:calls()],
+    [#{event := reconcile_done}] = reconcile_events(Config, reconcile_done),
+    reconcile_logs_clean(Config).
+
+%% ADR-021 AC10 residual: a user who is in the room at the restart is adopted, so the next move
+%% revokes that room (and the room kicks them with 321).
+reconcile_adopts_present_then_move_revokes(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, BodyA} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(BodyA),
+    ok = geo_fake_mim:set_occupant(RoomA, <<UserJid/binary, "/web">>),
+    restart_app(Config, 3600000),
+    ok = geo_fake_mim:reset_calls(),
+    {ok, #{adopted := 1, revoked := 0}} = geo_reconcile:sweep_now(),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    {ok, RoomA} = geo_membership:current(UserJid),
+    [] = [Call || #{op := set_none} = Call <- geo_fake_mim:calls()],
+    [_] = geo_fake_mim:occupants(RoomA),
+    {200, _, BodyC} = locate_as(Sub, ?BODY_C),
+    RoomC = room_of(BodyC),
+    [RoomC] = geo_fake_mim:affs(UserJid),
+    [] = geo_fake_mim:occupants(RoomA),
+    true = lists:any(
+        fun
+            (#{op := set_none, vars := #{<<"room">> := R, <<"user">> := U}}) ->
+                R =:= RoomA andalso U =:= UserJid;
+            (_) ->
+                false
+        end,
+        geo_fake_mim:calls()
+    ),
+    reconcile_logs_clean(Config).
+
+%% Loaded cell room with an absent and a present member; lobby and a foreign-domain room with
+%% members are never read or written; the owner is never touched.
+reconcile_unknown_memberships(Config) ->
+    W = user_jid(new_sub()),
+    V = user_jid(new_sub()),
+    LobbyMember = user_jid(new_sub()),
+    Alice = <<"alice@", ?DOMAIN>>,
+    Lobby = <<"lobby@muc.", ?DOMAIN>>,
+    Foreign = <<"g7_u4pruyd@muc.evil.example">>,
+    ok = geo_fake_mim:load_room(?ROOM_A),
+    ok = geo_fake_mim:put_aff(?ROOM_A, W),
+    ok = geo_fake_mim:put_aff(?ROOM_A, V),
+    ok = geo_fake_mim:set_occupant(?ROOM_A, <<V/binary, "/web">>),
+    ok = geo_fake_mim:load_room(Lobby),
+    ok = geo_fake_mim:put_aff(Lobby, Alice),
+    ok = geo_fake_mim:put_aff(Lobby, LobbyMember),
+    ok = geo_fake_mim:load_room(Foreign),
+    ForeignMember = user_jid(new_sub()),
+    ok = geo_fake_mim:put_aff(Foreign, ForeignMember),
+    restart_app(Config, 3600000),
+    ok = geo_fake_mim:reset_calls(),
+    {ok, #{rooms := 1, revoked := 1, adopted := 1}} = geo_reconcile:sweep_now(),
+    [] = geo_fake_mim:affs(W),
+    [?ROOM_A] = geo_fake_mim:affs(V),
+    {ok, ?ROOM_A} = geo_membership:current(V),
+    [Lobby] = geo_fake_mim:affs(Alice),
+    [Lobby] = geo_fake_mim:affs(LobbyMember),
+    [Foreign] = geo_fake_mim:affs(ForeignMember),
+    Calls = geo_fake_mim:calls(),
+    Rooms = [R || #{vars := #{<<"room">> := R}} <- Calls],
+    [] = [R || R <- Rooms, R =:= Lobby orelse R =:= Foreign],
+    [] = [
+        U
+     || #{op := set_none, vars := #{<<"user">> := U}} <- Calls,
+        binary:match(U, <<"nearby-rooms">>) =/= nomatch
+    ],
+    [?ROOM_A] = lists:usort([R || #{op := set_none, vars := #{<<"room">> := R}} <- Calls]),
+    reconcile_logs_clean(Config).
+
+%% A tracked user who also holds a membership in another loaded room loses that one.
+reconcile_tracked_stale_room(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, BodyC} = locate_as(Sub, ?BODY_C),
+    RoomC = room_of(BodyC),
+    ok = geo_fake_mim:load_room(?ROOM_A),
+    ok = geo_fake_mim:put_aff(?ROOM_A, UserJid),
+    %% kept can exceed 1: the on-load unit of the room the locate loaded may still be running
+    {ok, #{kept := Kept, revoked := 1}} = geo_reconcile:sweep_now(),
+    true = Kept >= 1,
+    [RoomC] = geo_fake_mim:affs(UserJid),
+    {ok, RoomC} = geo_membership:current(UserJid),
+    reconcile_logs_clean(Config).
+
+%% An unloaded room is invisible to listRooms: its memberships are left alone (inert).
+reconcile_skips_unloaded(Config) ->
+    UserJid = user_jid(new_sub()),
+    ok = geo_fake_mim:put_aff(?ROOM_A, UserJid),
+    ok = geo_fake_mim:reset_calls(),
+    {ok, #{rooms := 0, members := 0}} = geo_reconcile:sweep_now(),
+    [?ROOM_A] = geo_fake_mim:affs(UserJid),
+    [list_rooms] = ops(),
+    reconcile_logs_clean(Config).
+
+%% Loading a room reconciles it: the stale member goes within seconds, the locate that loaded it
+%% is not slowed, and its own user keeps the membership.
+reconcile_on_load(Config) ->
+    Stale = user_jid(new_sub()),
+    ok = geo_fake_mim:put_aff(?ROOM_A, Stale),
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    Start = erlang:monotonic_time(millisecond),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    true = erlang:monotonic_time(millisecond) - Start < 2000,
+    ?ROOM_A = room_of(Body),
+    ok = wait_until(fun() -> geo_fake_mim:affs(Stale) =:= [] end, 3000),
+    [?ROOM_A] = geo_fake_mim:affs(UserJid),
+    {ok, ?ROOM_A} = geo_membership:current(UserJid),
+    %% an on-load reconcile logs nothing when it succeeds
+    [] = reconcile_events(Config, reconcile_done),
+    [] = reconcile_events(Config, reconcile_failed),
+    reconcile_logs_clean(Config).
+
+%% A sweep that reaches a user while their locate is in flight waits for the lock and then finds
+%% them tracked: their membership is never undone.
+reconcile_races_live_locate(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    ok = geo_fake_mim:load_room(?ROOM_A),
+    ok = geo_fake_mim:put_aff(?ROOM_A, UserJid),
+    ok = geo_fake_mim:set_mode(slow_member),
+    ok = geo_fake_mim:reset_calls(),
+    Parent = self(),
+    _ = spawn_link(fun() -> Parent ! {located, locate_as(Sub, ?BODY_A)} end),
+    timer:sleep(200),
+    {ok, #{kept := 1}} = geo_reconcile:sweep_now(),
+    receive
+        {located, {200, _, _}} -> ok
+    after 10000 -> ct:fail(locate_never_finished)
+    end,
+    [?ROOM_A] = geo_fake_mim:affs(UserJid),
+    [] = [Call || #{op := set_none} = Call <- geo_fake_mim:calls()],
+    {ok, ?ROOM_A} = geo_membership:current(UserJid),
+    reconcile_logs_clean(Config).
+
+%% listRoomUsers answers garbage: the occupancy is unknown, so nobody is revoked or adopted.
+reconcile_list_users_fail_safe(Config) ->
+    W = user_jid(new_sub()),
+    ok = geo_fake_mim:load_room(?ROOM_A),
+    ok = geo_fake_mim:put_aff(?ROOM_A, W),
+    ok = geo_fake_mim:set_mode(users_garbage),
+    ok = geo_fake_mim:reset_calls(),
+    {ok, #{skipped := 1, revoked := 0, adopted := 0}} = geo_reconcile:sweep_now(),
+    [?ROOM_A] = geo_fake_mim:affs(W),
+    [] = [Call || #{op := set_none} = Call <- geo_fake_mim:calls()],
+    none = geo_membership:current(W),
+    [#{step := list_occupants, reason := bad_response}] =
+        reconcile_events(Config, reconcile_failed),
+    reconcile_logs_clean(Config).
+
+%% MongooseIM is down while geo_service boots: it starts and is ready, one warning per streak,
+%% and the sweep succeeds later without a restart.
+reconcile_mim_down_at_boot(Config) ->
+    ok = geo_fake_mim:set_mode(http503),
+    restart_app(Config, 100),
+    Sup = whereis(geo_service_sup),
+    {200, _, _} = geo_ct_http:request("GET", "/api/health", [], <<>>),
+    {200, _, _} = geo_ct_http:request("GET", "/api/ready", [], <<>>),
+    ok = wait_until(fun() -> reconcile_events(Config, reconcile_deferred) =/= [] end, 3000),
+    W = user_jid(new_sub()),
+    ok = geo_fake_mim:load_room(?ROOM_A),
+    ok = geo_fake_mim:put_aff(?ROOM_A, W),
+    timer:sleep(500),
+    [#{retry_in_ms := 5000}] = reconcile_events(Config, reconcile_deferred),
+    ok = geo_fake_mim:set_mode(ok),
+    ok = wait_until(fun() -> reconcile_events(Config, reconcile_done) =/= [] end, 12000),
+    [#{retry_in_ms := 5000}] = reconcile_events(Config, reconcile_deferred),
+    [] = geo_fake_mim:affs(W),
+    Sup = whereis(geo_service_sup),
+    reconcile_logs_clean(Config).
+
+%% geo_membership restarts with an empty table: a sweep rebuilds what it can.
+reconcile_owner_restart_sweeps(Config) ->
+    restart_app(Config, 100),
+    ok = wait_until(fun() -> length(reconcile_events(Config, reconcile_done)) =:= 1 end, 5000),
+    W = user_jid(new_sub()),
+    ok = geo_fake_mim:load_room(?ROOM_A),
+    ok = geo_fake_mim:put_aff(?ROOM_A, W),
+    Old = whereis(geo_membership),
+    true = is_pid(Old),
+    exit(Old, kill),
+    _ = wait_restarted(Old, 50),
+    ok = wait_until(fun() -> geo_fake_mim:affs(W) =:= [] end, 6000),
+    ok = wait_until(fun() -> length(reconcile_events(Config, reconcile_done)) =:= 2 end, 3000),
+    reconcile_logs_clean(Config).
+
+reconcile_events(Config, Name) ->
+    [R || #{msg := {report, #{event := N} = R}} <- events_since(Config), N =:= Name].
+
+%% The reconcile events hold atoms and counts only; nothing the reconciler touches is logged.
+reconcile_logs_clean(Config) ->
+    Events = events_since(Config),
+    lists:foreach(
+        fun(T) ->
+            nomatch = re_find(T, "g7_[0-9a-z]+@muc"),
+            nomatch = re_find(T, "u[0-9a-f]{32}")
+        end,
+        texts(Events)
+    ),
+    Own = [
+        R
+     || #{msg := {report, #{event := N} = R}} <- Events,
+        is_atom(N),
+        lists:prefix("reconcile_", atom_to_list(N))
+    ],
+    lists:foreach(
+        fun(R) ->
+            maps:foreach(fun(_, V) -> true = is_atom(V) orelse is_integer(V) end, R),
+            nomatch = re_find(printed(R), "g7_|muc\\.|chaterl\\.localhost|nearby-rooms")
+        end,
+        Own
+    ),
+    [] = [
+        N
+     || #{msg := {report, #{event := N}}} <- Events,
+        is_atom(N),
+        N =:= room_revoke_failed orelse lists:prefix("membership_", atom_to_list(N))
+    ],
+    ok.
+
+wait_until(Fun, Timeout) when Timeout =< 0 ->
+    case Fun() of
+        true -> ok;
+        false -> ct:fail(wait_until_timeout)
+    end;
+wait_until(Fun, Timeout) ->
+    case Fun() of
+        true ->
+            ok;
+        false ->
+            timer:sleep(100),
+            wait_until(Fun, Timeout - 100)
+    end.
+
+%% Stop and start the application again (geo_membership's table is lost, the fake keeps its
+%% rooms and affiliations) with the given reconcile start delay.
+restart_app(Config, Delay) ->
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config), Delay),
+    wait_ready(15000).
+
+reconcile_cases() ->
+    [
+        reconcile_revokes_absent_after_restart,
+        reconcile_adopts_present_then_move_revokes,
+        reconcile_unknown_memberships,
+        reconcile_tracked_stale_room,
+        reconcile_skips_unloaded,
+        reconcile_on_load,
+        reconcile_races_live_locate,
+        reconcile_list_users_fail_safe,
+        reconcile_mim_down_at_boot,
+        reconcile_owner_restart_sweeps
+    ].
+
+%% The reconciler is a supervised child; outside the reconcile group it is stopped (casts to it
+%% are silent no-ops) so that on-load reconciles do not add admin calls to the exact sequences
+%% the other cases assert.
+ensure_reconciler(true) ->
+    _ = supervisor:restart_child(geo_service_sup, geo_reconcile),
+    ok;
+ensure_reconciler(false) ->
+    _ = supervisor:terminate_child(geo_service_sup, geo_reconcile),
+    ok.
 
 %%% logger handler -----------------------------------------------------------------------
 
@@ -995,7 +1330,11 @@ reachable(Hosts) ->
             false
     end.
 
+%% No reconciliation sweep on its own unless a case asks for one (ADR-022).
 start_app(Hosts, FakePort) ->
+    start_app(Hosts, FakePort, 3600000).
+
+start_app(Hosts, FakePort, ReconcileDelay) ->
     lists:foreach(
         fun({K, V}) -> application:set_env(geo_service, K, V) end,
         [
@@ -1015,7 +1354,8 @@ start_app(Hosts, FakePort) ->
             {xmpp_room_owner, "nearby-rooms"},
             {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},
             {mim_admin_user, ?ADMIN_USER},
-            {mim_admin_password, ?ADMIN_PASSWORD}
+            {mim_admin_password, ?ADMIN_PASSWORD},
+            {reconcile_start_delay_ms, ReconcileDelay}
         ]
     ),
     {ok, _} = application:ensure_all_started(geo_service),

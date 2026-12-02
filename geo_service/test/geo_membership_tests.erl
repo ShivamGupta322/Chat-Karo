@@ -74,6 +74,9 @@ membership_test_() ->
         fun settle_requeue_current_round_trip/0,
         fun requeue_without_entry_is_unavailable/0,
         fun requeue_cap_logs_one_atom_only_warning/0,
+        fun adopt_without_row_records_current/0,
+        fun adopt_existing_row_is_unchanged/0,
+        fun init_requests_a_sweep/0,
         fun format_status_has_no_user_or_room/0,
         fun crash_reports_hold_no_user_or_room/0
     ]}.
@@ -210,6 +213,39 @@ requeue_cap_logs_one_atom_only_warning() ->
     Reports = [R || #{msg := {report, #{event := membership_pending_dropped} = R}} <- events()],
     ?assertEqual([#{event => membership_pending_dropped, count => 4}], Reports).
 
+adopt_without_row_records_current() ->
+    ?assertEqual(ok, geo_membership:adopt(?U1, ?A)),
+    ?assertEqual({ok, ?A}, geo_membership:current(?U1)),
+    %% pending is empty: a later settle elsewhere revokes exactly this room
+    ?assertEqual({ok, [?A]}, geo_membership:settle(?U1, ?B)).
+
+adopt_existing_row_is_unchanged() ->
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    ok = geo_membership:requeue(?U1, [?C]),
+    ?assertEqual({error, exists}, geo_membership:adopt(?U1, ?B)),
+    ?assertEqual({ok, ?A}, geo_membership:current(?U1)),
+    ?assertEqual({ok, [?C]}, geo_membership:settle(?U1, ?A)).
+
+%% init/1 asks geo_reconcile for a sweep (the table is empty again). A dummy registered
+%% process stands in for it.
+init_requests_a_sweep() ->
+    stop(whereis(geo_membership)),
+    wait_table_gone(50),
+    Self = self(),
+    Dummy = spawn(fun() ->
+        receive
+            Msg -> Self ! {dummy_got, Msg}
+        end
+    end),
+    true = register(geo_reconcile, Dummy),
+    {ok, Pid} = geo_membership:start_link(),
+    unlink(Pid),
+    receive
+        {dummy_got, Msg} -> ?assertEqual({'$gen_cast', request_sweep}, Msg)
+    after 1000 -> error(no_sweep_request)
+    end,
+    stop(Pid).
+
 format_status_has_no_user_or_room() ->
     {ok, []} = geo_membership:settle(?U1, ?A),
     Holder = spawn_worker(?U1, deadline(5000), h),
@@ -253,6 +289,7 @@ crash_reports_hold_no_user_or_room() ->
 
 %% No owner process: nothing crashes, the callers get the documented answers.
 owner_not_running_test() ->
+    ?assertEqual({error, unavailable}, geo_membership:adopt(?U1, ?A)),
     ?assertEqual(undefined, whereis(geo_membership)),
     ?assertEqual({error, busy}, geo_membership:acquire(?U1, deadline(5000))),
     ?assertEqual({error, unavailable}, geo_membership:settle(?U1, ?A)),

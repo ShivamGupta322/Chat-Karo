@@ -72,6 +72,7 @@ In production a reverse proxy (Caddy or nginx) terminates TLS and routes `/api` 
    - **discards lat/lng.**
    - **Phase 3f (ADR-020): makes the caller a `member` of the cell's members-only room before answering 200** (`geo_room_access:grant/3`, 8 s deadline): one admin call when the room is loaded, otherwise create (as the room-owner account), configure, owner leaves, set member. MongooseIM unavailable or too slow is 503, any other failure 500.
    - **Phase 3f-2 (ADR-021): `geo_room_access:assign/3` wraps the grant in a per-user lock (`geo_membership`) and, after a successful grant, sets the affiliation of the user's previous cell room(s) to NONE (best effort, before the 200)**: the room kicks the user with status 321, the client treats that as part of moving. A revoke failure never changes the answer; it is retried on the user's next locate. No lock within the deadline is 503.
+   - **Phase 3f-3 (ADR-022): every room load (`geo_room_access:load_room/3`, slow path of a grant or a revoke) casts `geo_reconcile:room_loaded/1`**, so memberships that stayed in the database while the room was unloaded are reconciled within seconds; the cast is never waited for and does not slow the 200.
 4. The client validates the answer (exact equality with `g<precision>_<cell>@<muc domain>`) and joins `room_jid/nick` through `useAreaRoom` (it never creates a room; a join refused with `registration-required`/`not-allowed` locates once more and rejoins once, then offers "Try again": `useAccessRecovery`, ADR-020); it leaves the old room only after the new assignment has arrived. On failure or location loss it leaves and shows why (retry button, automatic backoff).
 
 ### Moving
@@ -104,6 +105,7 @@ geo_service_sup (one_for_one)
 │   ├── geo_mongo             # mongodb-erlang topology (registered geo_mongo_topology)
 │   └── geo_mongo_probe       # pings Mongo every 5 s, publishes up/down in ETS (readiness), reaps abandoned heartbeat connections
 ├── geo_membership            # owns ETS table: user JID → {current cell room, pending revokes}; per-user lock for /api/locate (ADR-021)
+├── geo_reconcile             # membership reconciliation: sweep on start / after a geo_membership restart, per room on load (ADR-022)
 ├── geo_rate                  # owns ETS table: user → {last_cell_centre, last_ts, tokens}
 ├── geo_room_sup (simple_one_for_one)
 │   └── geo_room  ×N          # one gen_server per active cell; idle timeout → stop
@@ -161,8 +163,10 @@ counts, existence oracle) stay until opaque room names (slice 3g).
 never block each other). `geo_room_access:assign/3` runs acquire, grant, settle, revoke each (`geo_xmpp_admin:set_none/4`; an unloaded old room is loaded
 first), requeue failures, release, all under the locate's 8 s deadline. `revoke/3` only touches `g<5..7>_<geohash>` rooms of the MUC domain, never the lobby.
 The owner process never logs, wraps its callbacks so an exit reason is a bare atom, and implements `format_status/1` (counts only), because its state links users to
-rooms. Residual until slice 3f-3: a geo_service restart forgets the table (at most one stale membership per user who moves afterwards). The web client maps the
+rooms. Residual closed in 3f-3 (ADR-022): a geo_service restart forgets the table, reconciliation rebuilds it. The web client maps the
 room's 321 presence to `room-left` reason `removed` ("Moving you to your new area's chat…" without a button while a new room is pending, otherwise "Join again").
+
+**Status (Phase 3f-3):** membership reconciliation (ADR-022). `geo_reconcile` (supervised gen_server, child between `geo_membership` and `geo_http`) runs a sweep `reconcile_start_delay_ms` (default 5 s) after start and after a `geo_membership` restart: `listRooms` as the room owner (loaded rooms only), then for every cell room `listRoomAffiliations`, and per `member` under that user's lock: tracked here keep, tracked elsewhere revoke, untracked and in the room adopt (`geo_membership:adopt/2`), untracked and not in the room revoke, occupancy unknown skip. Rooms geo_service loads later are reconciled the same way (queue of at most 4096 rooms, one admin call at a time, 20 ms apart, 4 s per member unit, exponential backoff when MongooseIM is down). The lobby, foreign rooms and the room owner are never touched. Startup and `/api/ready` never wait for it. It logs counts and atoms only (`reconcile_done`, `reconcile_deferred`, `reconcile_failed`, `reconcile_queue_full`) and implements `format_status/1`.
 
 `geohash` API (pure; no logging, no processes; matches `web/src/geo/geohash.ts`):
 
@@ -204,9 +208,10 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | `geo_auth` | Pure HS256 JWT issue/verify (HS256 only, constant-time signature check before the payload is parsed) |
 | `geo_nickname` | Pure nickname rules and the reserved list |
 | `geo_session` | Creates a session (reserve the nickname, register the XMPP account, activate, issue the JWT, roll back on failure) and renews one (`renew/3`: credential shape, active profile, admin `checkPassword`, JWT) |
-| `geo_xmpp_admin` | MongooseIM admin GraphQL client (`registerUser`, `removeUser`, `checkPassword`, and for MUC: `setUserAffiliation` MEMBER and NONE, `createInstantRoom`, `changeRoomConfiguration`, `exitRoom`); constant documents, per-call timeout; own `httpc` profile `geo_xmpp_admin` (no keep-alive queue, 8 sessions; started in `geo_service_app`, ADR-021). Never logs bodies |
+| `geo_xmpp_admin` | MongooseIM admin GraphQL client (`registerUser`, `removeUser`, `checkPassword`, and for MUC: `setUserAffiliation` MEMBER and NONE, `createInstantRoom`, `changeRoomConfiguration`, `exitRoom`, and the reads `listRooms`, `listRoomAffiliations`, `listRoomUsers` for ADR-022); constant documents, per-call timeout; own `httpc` profile `geo_xmpp_admin` (no keep-alive queue, 8 sessions; started in `geo_service_app`, ADR-021). Never logs bodies |
 | `geo_room_access` | `assign/3` (what `/api/locate` calls): lock, `grant/3`, settle, revoke the previous room(s), requeue failures, release; `grant/3`: makes a user a `member` of a cell room before `/api/locate` answers (fast path 1 call; slow path create, configure, exit, set member); `revoke/3`: sets a cell room's affiliation to NONE (loads the room first when needed; refuses non-cell rooms); no processes; one deadline; logs atom-only `room_access_failed` / `room_revoke_failed` / `membership_tracking_failed` |
-| `geo_membership` | Supervised gen_server owning the user to current-room ETS table and the per-user locate lock (`acquire/2`, `release/1`, `settle/2`, `requeue/2`, `current/1`); pure `settle_entry/2`, `requeue_entry/3`; never logs user or room, `format_status/1` reduces the state to counts |
+| `geo_membership` | Supervised gen_server owning the user to current-room ETS table and the per-user locate lock (`acquire/2`, `release/1`, `settle/2`, `requeue/2`, `current/1`, `adopt/2`; `init/1` asks `geo_reconcile` for a sweep); pure `settle_entry/2`, `requeue_entry/3`; never logs user or room, `format_status/1` reduces the state to counts |
+| `geo_reconcile` | Supervised gen_server: membership reconciliation on start, after a `geo_membership` restart and when a room is loaded (`request_sweep/0`, `room_loaded/1` casts; `sweep_now/0` ops hook); pure `decide/3`, `backoff_ms/1`; never logs user or room, `format_status/1` reduces the state to counts |
 | `geo_store` | All MongoDB access: rooms (`touch_room/1,2`, `get_room/1`) and profiles (`create_pending_profile/3`, `activate_profile/1`, `delete_profile/1`, `get_profile/1`); places and reports later. Takes cells, never coordinates |
 
 ### HTTP API (v1)

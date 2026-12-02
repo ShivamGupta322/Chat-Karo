@@ -5,10 +5,15 @@
 %% API echoes passwords in some responses (the checkPassword user_does_not_exist error message
 %% repeats the password, so even an error body is never logged). See ADR-017, ADR-019 and, for
 %% the MUC operations, ADR-020.
+%%
+%% The three read queries of ADR-022 (listRooms, listRoomAffiliations, listRoomUsers) return
+%% user JIDs and room JIDs: their responses carry user JIDs and are never logged either, only
+%% the status.
 -module(geo_xmpp_admin).
 
 -export([register_user/4, register_user/5, remove_user/3, check_password/3]).
 -export([set_member/4, set_none/4, create_room/5, configure_room/3, exit_room/5]).
+-export([list_rooms/4, list_members/3, list_occupants/3]).
 -export([start_http_profile/0]).
 -export([
     register_request/4,
@@ -27,6 +32,12 @@
     parse_create_room/3,
     parse_configure_room/2,
     parse_exit_room/2,
+    list_rooms_request/3,
+    list_members_request/2,
+    list_occupants_request/2,
+    parse_list_rooms/2,
+    parse_list_members/2,
+    parse_list_occupants/2,
     room_config/0
 ]).
 -export_type([admin/0, reg_error/0, check_error/0, room_error/0, create_error/0]).
@@ -68,6 +79,18 @@
 -define(EXIT_ROOM_QUERY, <<
     "mutation ExitRoom($room: BareJID!, $user: FullJID!, $nick: ResourceName!) "
     "{ muc { exitRoom(room: $room, user: $user, nick: $nick) } }"
+>>).
+%% Read queries for the reconciler (ADR-022). Loaded rooms only; no limit/index.
+-define(LIST_ROOMS_QUERY, <<
+    "query ListRooms($mucDomain: DomainName!, $from: JID!) "
+    "{ muc { listRooms(mucDomain: $mucDomain, from: $from) { rooms { jid } } } }"
+>>).
+-define(LIST_MEMBERS_QUERY, <<
+    "query ListAffiliations($room: BareJID!) "
+    "{ muc { listRoomAffiliations(room: $room) { jid affiliation } } }"
+>>).
+-define(LIST_OCCUPANTS_QUERY, <<
+    "query ListOccupants($room: BareJID!) { muc { listRoomUsers(room: $room) { jid } } }"
 >>).
 -define(TIMEOUT, 5000).
 -define(CONNECT_TIMEOUT, 2000).
@@ -188,6 +211,45 @@ exit_room(Admin, RoomJid, FullJid, Nick, Timeout) ->
     log_failure(Result, Sent),
     Result.
 
+%% The bare JIDs of the loaded rooms of the MUC domain that FromJid may see (ADR-022).
+-spec list_rooms(admin(), MucDomain :: binary(), FromJid :: binary(), Timeout :: pos_integer()) ->
+    {ok, [RoomJid :: binary()]} | {error, unavailable | unauthorized | bad_response}.
+list_rooms(Admin, MucDomain, FromJid, Timeout) ->
+    Sent = send(list_rooms_request(Admin, MucDomain, FromJid), Timeout),
+    Result =
+        case Sent of
+            {ok, {Status, Body}} -> parse_list_rooms(Status, Body);
+            error -> {error, unavailable}
+        end,
+    log_failure(Result, Sent),
+    Result.
+
+%% The users holding the MEMBER affiliation in a loaded room.
+-spec list_members(admin(), RoomJid :: binary(), Timeout :: pos_integer()) ->
+    {ok, [UserJid :: binary()]} | {error, room_error()}.
+list_members(Admin, RoomJid, Timeout) ->
+    Sent = send(list_members_request(Admin, RoomJid), Timeout),
+    Result =
+        case Sent of
+            {ok, {Status, Body}} -> parse_list_members(Status, Body);
+            error -> {error, unavailable}
+        end,
+    log_failure(Result, Sent),
+    Result.
+
+%% The bare JIDs of the users currently in a loaded room.
+-spec list_occupants(admin(), RoomJid :: binary(), Timeout :: pos_integer()) ->
+    {ok, [BareJid :: binary()]} | {error, room_error()}.
+list_occupants(Admin, RoomJid, Timeout) ->
+    Sent = send(list_occupants_request(Admin, RoomJid), Timeout),
+    Result =
+        case Sent of
+            {ok, {Status, Body}} -> parse_list_occupants(Status, Body);
+            error -> {error, unavailable}
+        end,
+    log_failure(Result, Sent),
+    Result.
+
 -spec register_request(admin(), binary(), binary(), binary()) -> request().
 register_request(Admin, Domain, Localpart, Password) ->
     Variables = #{
@@ -226,6 +288,18 @@ configure_room_request(Admin, RoomJid) ->
 exit_room_request(Admin, RoomJid, FullJid, Nick) ->
     Variables = #{<<"room">> => RoomJid, <<"user">> => FullJid, <<"nick">> => Nick},
     request(Admin, ?EXIT_ROOM_QUERY, Variables).
+
+-spec list_rooms_request(admin(), binary(), binary()) -> request().
+list_rooms_request(Admin, MucDomain, FromJid) ->
+    request(Admin, ?LIST_ROOMS_QUERY, #{<<"mucDomain">> => MucDomain, <<"from">> => FromJid}).
+
+-spec list_members_request(admin(), binary()) -> request().
+list_members_request(Admin, RoomJid) ->
+    request(Admin, ?LIST_MEMBERS_QUERY, #{<<"room">> => RoomJid}).
+
+-spec list_occupants_request(admin(), binary()) -> request().
+list_occupants_request(Admin, RoomJid) ->
+    request(Admin, ?LIST_OCCUPANTS_QUERY, #{<<"room">> => RoomJid}).
 
 %% The configuration every g7_* room must have (ADR-020). Also the dev-seed JSON.
 -spec room_config() -> #{binary() => boolean() | []}.
@@ -396,6 +470,113 @@ parse_exit_room(200, Body) ->
 parse_exit_room(Status, _Body) ->
     status_error(Status).
 
+%% 200 + data.muc.listRooms.rooms a list of #{jid} -> the jids (rooms null -> []); any malformed
+%% element -> bad_response; 401 -> unauthorized; 5xx -> unavailable.
+-spec parse_list_rooms(Status :: non_neg_integer(), Body :: binary()) ->
+    {ok, [binary()]} | {error, unavailable | unauthorized | bad_response}.
+parse_list_rooms(200, Body) ->
+    case decode(Body) of
+        {ok, #{<<"data">> := #{<<"muc">> := #{<<"listRooms">> := #{<<"rooms">> := null}}}}} ->
+            {ok, []};
+        {ok, #{<<"data">> := #{<<"muc">> := #{<<"listRooms">> := #{<<"rooms">> := Rooms}}}}} when
+            is_list(Rooms)
+        ->
+            collect(fun room_jid/1, Rooms);
+        _ ->
+            {error, bad_response}
+    end;
+parse_list_rooms(Status, _Body) ->
+    status_error(Status).
+
+%% Only affiliation MEMBER; deduped; an element without binary jid/affiliation -> bad_response.
+-spec parse_list_members(Status :: non_neg_integer(), Body :: binary()) ->
+    {ok, [binary()]} | {error, room_error()}.
+parse_list_members(200, Body) ->
+    case decode(Body) of
+        {ok, #{<<"data">> := #{<<"muc">> := #{<<"listRoomAffiliations">> := Affs}}}} when
+            is_list(Affs)
+        ->
+            case collect(fun member_jid/1, Affs) of
+                {ok, Jids} -> {ok, dedupe([J || J <- Jids, J =/= skip])};
+                {error, _} = Error -> Error
+            end;
+        {ok, Decoded} ->
+            room_code(error_code(Decoded));
+        error ->
+            {error, bad_response}
+    end;
+parse_list_members(Status, _Body) ->
+    status_error(Status).
+
+%% Resource stripped, deduped; any null/non-binary jid -> bad_response (fail safe: an occupant
+%% that cannot be identified must not be mistaken for absent).
+-spec parse_list_occupants(Status :: non_neg_integer(), Body :: binary()) ->
+    {ok, [binary()]} | {error, room_error()}.
+parse_list_occupants(200, Body) ->
+    case decode(Body) of
+        {ok, #{<<"data">> := #{<<"muc">> := #{<<"listRoomUsers">> := Users}}}} when
+            is_list(Users)
+        ->
+            case collect(fun occupant_jid/1, Users) of
+                {ok, Jids} -> {ok, dedupe(Jids)};
+                {error, _} = Error -> Error
+            end;
+        {ok, Decoded} ->
+            room_code(error_code(Decoded));
+        error ->
+            {error, bad_response}
+    end;
+parse_list_occupants(Status, _Body) ->
+    status_error(Status).
+
+-spec collect(fun((term()) -> {ok, term()} | error), [term()]) ->
+    {ok, [term()]} | {error, bad_response}.
+collect(Fun, List) ->
+    collect(Fun, List, []).
+
+-spec collect(fun((term()) -> {ok, term()} | error), [term()], [term()]) ->
+    {ok, [term()]} | {error, bad_response}.
+collect(_Fun, [], Acc) ->
+    {ok, lists:reverse(Acc)};
+collect(Fun, [H | T], Acc) ->
+    case Fun(H) of
+        {ok, V} -> collect(Fun, T, [V | Acc]);
+        error -> {error, bad_response}
+    end.
+
+-spec room_jid(term()) -> {ok, binary()} | error.
+room_jid(#{<<"jid">> := Jid}) when is_binary(Jid) -> {ok, Jid};
+room_jid(_) -> error.
+
+%% skip: a well-formed affiliation that is not MEMBER.
+-spec member_jid(term()) -> {ok, binary() | skip} | error.
+member_jid(#{<<"jid">> := Jid, <<"affiliation">> := <<"MEMBER">>}) when is_binary(Jid) ->
+    {ok, Jid};
+member_jid(#{<<"jid">> := Jid, <<"affiliation">> := Aff}) when is_binary(Jid), is_binary(Aff) ->
+    {ok, skip};
+member_jid(_) ->
+    error.
+
+-spec occupant_jid(term()) -> {ok, binary()} | error.
+occupant_jid(#{<<"jid">> := Jid}) when is_binary(Jid) ->
+    [Bare | _] = binary:split(Jid, <<"/">>),
+    {ok, Bare};
+occupant_jid(_) ->
+    error.
+
+-spec dedupe([binary()]) -> [binary()].
+dedupe(List) ->
+    dedupe(List, []).
+
+-spec dedupe([binary()], [binary()]) -> [binary()].
+dedupe([], Acc) ->
+    lists:reverse(Acc);
+dedupe([H | T], Acc) ->
+    case lists:member(H, Acc) of
+        true -> dedupe(T, Acc);
+        false -> dedupe(T, [H | Acc])
+    end.
+
 -spec room_code(term()) -> {error, room_not_found | bad_response}.
 room_code(<<"room_not_found">>) -> {error, room_not_found};
 room_code(_) -> {error, bad_response}.
@@ -475,7 +656,7 @@ parse_remove_result({ok, {Status, Body}}, Jid) -> parse_remove(Status, Body, Jid
 parse_remove_result(error, _Jid) -> {error, unavailable}.
 
 %% Status only: never a body.
--spec log_failure(ok | {error, atom()}, sent()) -> ok.
+-spec log_failure(ok | {ok, term()} | {error, atom()}, sent()) -> ok.
 log_failure({error, unauthorized}, _Sent) ->
     logger:error(#{event => xmpp_admin_unauthorized});
 log_failure({error, bad_response}, {ok, {Status, _Body}}) ->

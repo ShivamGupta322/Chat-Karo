@@ -3,7 +3,8 @@
 %% match exactly, and the signature is compared in constant time before the payload is parsed.
 -module(geo_auth).
 
--export([issue/3, verify/3, verify_hs256/2]).
+-export([issue/3, verify/3, verify_hs256/2, valid_sub/1]).
+
 -export_type([claims/0]).
 
 -define(TTL, 3600).
@@ -133,6 +134,7 @@ check_claims(_, _) ->
     {error, invalid_token}.
 
 %% u + 32 lowercase hex, as made by geo_session:new_localpart/0.
+%% A pseudonymous identity: u + 32 lowercase hex characters (also used by geo_reconcile).
 -spec valid_sub(binary()) -> boolean().
 valid_sub(<<$u, Hex:32/binary>>) -> lists:all(fun is_hex/1, binary_to_list(Hex));
 valid_sub(_) -> false.

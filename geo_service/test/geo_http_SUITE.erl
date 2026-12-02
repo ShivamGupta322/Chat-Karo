@@ -216,7 +216,9 @@ set_session() ->
             {xmpp_room_owner, "nearby-rooms"},
             {mim_admin_url, "http://127.0.0.1:1/api/graphql"},
             {mim_admin_user, "admin"},
-            {mim_admin_password, "http-suite-admin-password"}
+            {mim_admin_password, "http-suite-admin-password"},
+            %% No reconciliation sweep during this suite (ADR-022).
+            {reconcile_start_delay_ms, 3600000}
         ]
     ).
 

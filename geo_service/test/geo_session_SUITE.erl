@@ -648,7 +648,9 @@ start_app(Hosts, FakePort) ->
             {xmpp_room_owner, "nearby-rooms"},
             {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},
             {mim_admin_user, ?ADMIN_USER},
-            {mim_admin_password, ?ADMIN_PASSWORD}
+            {mim_admin_password, ?ADMIN_PASSWORD},
+            %% No reconciliation sweep during this suite (ADR-022).
+            {reconcile_start_delay_ms, 3600000}
         ]
     ),
     {ok, _} = application:ensure_all_started(geo_service),

@@ -21,6 +21,15 @@
 %%   slow_member   setUserAffiliation with MEMBER answers after 1 s
 %%   {slow_for, UserJid} every MUC operation naming that user (set_member, set_none, exit)
 %%                 answers after 7 s; other users are served normally
+%%   list_503      listRooms / listRoomAffiliations / listRoomUsers answer 503 (reads fail, the
+%%                 rest as ok)
+%%   users_garbage listRoomUsers answers 200 with a non-JSON body (the rest as ok)
+%% Read operations (ADR-022, like the real server they see loaded rooms only): listRooms lists
+%% the loaded rooms (whatever `from` is); listRoomAffiliations answers the owner nearby-rooms@<domain>
+%% as OWNER plus every {aff, Room, User} as MEMBER, or room_not_found when the room is not loaded;
+%% listRoomUsers answers the {occupant, Room, FullJid} rows or room_not_found. put_aff/2,
+%% load_room/1 and set_occupant/2 prepare that state. set_none also removes that user's
+%% occupant rows of the room (the 321 kick); reset/0 also clears the occupants.
 %% Affiliations are kept in ETS ({aff, Room, User}); set_member adds, set_none removes (room
 %% loaded) or answers room_not_found (not loaded). reset/0 unloads the rooms but keeps the
 %% affiliations, like a MongooseIM restart (persistent rooms keep their affiliations in the
@@ -34,6 +43,8 @@
 
 -export([start/0, stop/0, port/0, stop_listener/0, start_listener/1]).
 -export([set_mode/1, reset/0, reset_calls/0, calls/0, forget_user/1, affs/1]).
+-export([put_aff/2, load_room/1, set_occupant/2, occupants/1, clear_state/0]).
+
 -export([put_secret/1, secrets/0, log_event/1, log_events/0]).
 -export([init/2]).
 
@@ -101,9 +112,22 @@ port() -> ranch:get_port(?LISTENER).
     | slow_room
     | none_503
     | slow_member
+    | list_503
+    | users_garbage
     | {slow_for, UserJid :: binary()}.
 -type op() ::
-    register | remove | check | set_member | set_none | create | configure | exit | other.
+    register
+    | remove
+    | check
+    | set_member
+    | set_none
+    | create
+    | configure
+    | exit
+    | list_rooms
+    | list_affs
+    | list_users
+    | other.
 
 -spec set_mode(mode()) -> ok.
 set_mode(Mode) ->
@@ -122,6 +146,7 @@ reset_calls() ->
 reset() ->
     ets:match_delete(?TABLE, {{call, '_'}, '_'}),
     ets:match_delete(?TABLE, {{room, '_'}, '_'}),
+    ets:match_delete(?TABLE, {{occupant, '_', '_'}, '_'}),
     ok.
 
 -spec calls() -> [#{op := op(), auth := term(), vars := map()}].
@@ -133,6 +158,36 @@ calls() ->
 -spec affs(UserJid :: binary()) -> [binary()].
 affs(User) ->
     lists:sort([Room || {{aff, Room, U}, _} <- ets:tab2list(?TABLE), U =:= User]).
+
+%% The user holds the MEMBER affiliation in the room (the room need not be loaded).
+-spec put_aff(Room :: binary(), UserJid :: binary()) -> ok.
+put_aff(Room, User) ->
+    true = ets:insert(?TABLE, {{aff, Room, User}, member}),
+    ok.
+
+-spec load_room(Room :: binary()) -> ok.
+load_room(Room) ->
+    true = ets:insert(?TABLE, {{room, Room}, loaded}),
+    ok.
+
+%% The full JID is an occupant of the room.
+-spec set_occupant(Room :: binary(), FullJid :: binary()) -> ok.
+set_occupant(Room, FullJid) ->
+    true = ets:insert(?TABLE, {{occupant, Room, FullJid}, true}),
+    ok.
+
+%% Forget every affiliation, loaded room and occupant (not the accounts or the log).
+-spec clear_state() -> ok.
+clear_state() ->
+    ets:match_delete(?TABLE, {{aff, '_', '_'}, '_'}),
+    ets:match_delete(?TABLE, {{room, '_'}, '_'}),
+    ets:match_delete(?TABLE, {{occupant, '_', '_'}, '_'}),
+    ok.
+
+%% The full JIDs in the room.
+-spec occupants(Room :: binary()) -> [binary()].
+occupants(Room) ->
+    [Full || {{occupant, R, Full}, _} <- ets:tab2list(?TABLE), R =:= Room].
 
 %% The account no longer exists in the fake.
 -spec forget_user(Jid :: binary()) -> ok.
@@ -186,7 +241,10 @@ operation(Query) ->
         {<<"setUserAffiliation">>, set_member},
         {<<"createInstantRoom">>, create},
         {<<"changeRoomConfiguration">>, configure},
-        {<<"exitRoom">>, exit}
+        {<<"exitRoom">>, exit},
+        {<<"listRooms">>, list_rooms},
+        {<<"listRoomAffiliations">>, list_affs},
+        {<<"listRoomUsers">>, list_users}
     ],
     case [Op || {Name, Op} <- Names, binary:match(Query, Name) =/= nomatch] of
         [set_member] ->
@@ -205,6 +263,10 @@ respond(unauthorized, _Op, _Vars, Req) ->
 respond(http503, _Op, _Vars, Req) ->
     cowboy_req:reply(503, #{}, <<"upstream unavailable">>, Req);
 respond(garbage, _Op, _Vars, Req) ->
+    cowboy_req:reply(200, #{}, <<"<html>not json</html>">>, Req);
+respond(list_503, Op, _Vars, Req) when Op =:= list_rooms; Op =:= list_affs; Op =:= list_users ->
+    cowboy_req:reply(503, #{}, <<"upstream unavailable">>, Req);
+respond(users_garbage, list_users, _Vars, Req) ->
     cowboy_req:reply(200, #{}, <<"<html>not json</html>">>, Req);
 respond(slow_room, Op, Vars, Req) when
     Op =:= set_member; Op =:= create; Op =:= configure; Op =:= exit
@@ -227,6 +289,7 @@ respond(_Mode, set_none, #{<<"room">> := Room, <<"user">> := User}, Req) ->
             reply(200, gql_error(<<"room_not_found">>), Req);
         [_] ->
             true = ets:delete(?TABLE, {aff, Room, User}),
+            kick(Room, User),
             reply(200, muc_data(<<"setUserAffiliation">>, <<"User affiliation set">>), Req)
     end;
 respond(_Mode, set_member, #{<<"room">> := Room, <<"user">> := User}, Req) ->
@@ -236,6 +299,37 @@ respond(_Mode, set_member, #{<<"room">> := Room, <<"user">> := User}, Req) ->
         [_] ->
             true = ets:insert(?TABLE, {{aff, Room, User}, member}),
             reply(200, muc_data(<<"setUserAffiliation">>, <<"User affiliation set">>), Req)
+    end;
+respond(_Mode, list_rooms, _Vars, Req) ->
+    Rooms = [#{<<"jid">> => R} || {{room, R}, _} <- ets:tab2list(?TABLE)],
+    reply(
+        200,
+        muc_data(<<"listRooms">>, #{<<"rooms">> => Rooms}),
+        Req
+    );
+respond(_Mode, list_affs, #{<<"room">> := Room}, Req) ->
+    case ets:lookup(?TABLE, {room, Room}) of
+        [] ->
+            reply(200, gql_error(<<"room_not_found">>), Req);
+        [_] ->
+            [_, MucDomain] = binary:split(Room, <<"@">>),
+            <<"muc.", Domain/binary>> = MucDomain,
+            Owner = #{
+                <<"jid">> => <<"nearby-rooms@", Domain/binary>>, <<"affiliation">> => <<"OWNER">>
+            },
+            Members = [
+                #{<<"jid">> => U, <<"affiliation">> => <<"MEMBER">>}
+             || {{aff, R, U}, _} <- ets:tab2list(?TABLE), R =:= Room
+            ],
+            reply(200, muc_data(<<"listRoomAffiliations">>, [Owner | Members]), Req)
+    end;
+respond(_Mode, list_users, #{<<"room">> := Room}, Req) ->
+    case ets:lookup(?TABLE, {room, Room}) of
+        [] ->
+            reply(200, gql_error(<<"room_not_found">>), Req);
+        [_] ->
+            Users = [#{<<"jid">> => Full} || Full <- occupants(Room)],
+            reply(200, muc_data(<<"listRoomUsers">>, Users), Req)
     end;
 respond(owner_missing, create, _Vars, Req) ->
     reply(200, gql_error(<<"user_not_found">>), Req);
@@ -302,6 +396,19 @@ respond(_Mode, remove, #{<<"user">> := Jid}, Req) ->
     );
 respond(_Mode, _Op, _Vars, Req) ->
     cowboy_req:reply(400, #{}, <<"unexpected">>, Req).
+
+%% Revoking a membership kicks the user's occupants (status 321).
+kick(Room, User) ->
+    lists:foreach(
+        fun(Full) ->
+            [Bare | _] = binary:split(Full, <<"/">>),
+            case Bare of
+                User -> ets:delete(?TABLE, {occupant, Room, Full});
+                _ -> ok
+            end
+        end,
+        occupants(Room)
+    ).
 
 muc_data(Field, Value) ->
     #{<<"data">> => #{<<"muc">> => #{Field => Value}}}.

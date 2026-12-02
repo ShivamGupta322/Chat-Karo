@@ -135,11 +135,15 @@ slow_path(Ctx, RoomJid, UserJid) ->
     end.
 
 %% Make the room exist and be loaded with the right config (the owner's ghost occupant leaves).
+%% Every room load goes through here (ADR-022): once the room is loaded geo_reconcile is told, so
+%% that stale memberships of the room (kept in the database while it was unloaded) are cleaned
+%% up. A cast, never waited for; not sent on the fast path or after a failed load.
 -spec load_room(ctx(), binary(), event()) -> ok | {error, unavailable | failed}.
 load_room(Ctx, RoomJid, Event) ->
     maybe
         ok ?= create_room(Ctx, RoomJid, Event),
         ok ?= configure_room(Ctx, RoomJid, Event),
+        ok = geo_reconcile:room_loaded(RoomJid),
         _ = exit_owner(Ctx, RoomJid),
         ok
     end.

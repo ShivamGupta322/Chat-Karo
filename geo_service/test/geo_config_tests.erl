@@ -633,3 +633,34 @@ base_session(Overrides) ->
 sample_secret(N) ->
     Alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
     [lists:nth(1 + (I rem length(Alphabet)), Alphabet) || I <- lists:seq(0, N - 1)].
+
+%%% reconcile() -----------------------------------------------------------------------------
+
+reconcile_test_() ->
+    {foreach, fun save_reconcile_env/0, fun restore_env/1, [
+        fun(_) ->
+            unset(reconcile_start_delay_ms),
+            ?_assertEqual({ok, #{start_delay_ms => 5000}}, geo_config:reconcile())
+        end
+        | [
+            fun(_) ->
+                set(reconcile_start_delay_ms, Value),
+                ?_assertEqual({ok, #{start_delay_ms => Value}}, geo_config:reconcile())
+            end
+         || Value <- [0, 100, 5000, 3600000]
+        ] ++
+            [
+                fun(_) ->
+                    set(reconcile_start_delay_ms, Value),
+                    Result = geo_config:reconcile(),
+                    [
+                        ?_assertEqual({error, {bad_config, reconcile_start_delay_ms}}, Result),
+                        ?_assertEqual(nomatch, string:find(printed(Result), "sentinel"))
+                    ]
+                end
+             || Value <- [-1, 3600001, "5000", <<"5000">>, 5.0, sentinel, "sentinel", undefined]
+            ]
+    ]}.
+
+save_reconcile_env() ->
+    [{K, application:get_env(geo_service, K)} || K <- [reconcile_start_delay_ms]].

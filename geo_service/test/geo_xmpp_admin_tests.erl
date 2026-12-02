@@ -391,3 +391,137 @@ parse_exit_room_test_() ->
         ?_assertEqual({error, bad_response}, Parse(200, muc_ok(<<"exitRoom">>, null)))
         | common_failures(Parse)
     ].
+
+%%% Read queries (ADR-022) ------------------------------------------------------------------
+
+-define(LIST_ROOMS_DOC, <<
+    "query ListRooms($mucDomain: DomainName!, $from: JID!) "
+    "{ muc { listRooms(mucDomain: $mucDomain, from: $from) { rooms { jid } } } }"
+>>).
+-define(LIST_MEMBERS_DOC, <<
+    "query ListAffiliations($room: BareJID!) "
+    "{ muc { listRoomAffiliations(room: $room) { jid affiliation } } }"
+>>).
+-define(LIST_OCCUPANTS_DOC, <<
+    "query ListOccupants($room: BareJID!) { muc { listRoomUsers(room: $room) { jid } } }"
+>>).
+-define(OWNER_BARE, <<"nearby-rooms@chaterl.localhost">>).
+
+list_rooms_request_test() ->
+    {Query, Variables} = decoded(
+        geo_xmpp_admin:list_rooms_request(?ADMIN, <<"muc.chaterl.localhost">>, ?OWNER_BARE)
+    ),
+    ?assertEqual(?LIST_ROOMS_DOC, Query),
+    ?assertEqual(
+        #{<<"mucDomain">> => <<"muc.chaterl.localhost">>, <<"from">> => ?OWNER_BARE}, Variables
+    ).
+
+list_members_request_test() ->
+    {Query, Variables} = decoded(geo_xmpp_admin:list_members_request(?ADMIN, ?ROOM)),
+    ?assertEqual(?LIST_MEMBERS_DOC, Query),
+    ?assertEqual(#{<<"room">> => ?ROOM}, Variables).
+
+list_occupants_request_test() ->
+    {Query, Variables} = decoded(geo_xmpp_admin:list_occupants_request(?ADMIN, ?ROOM)),
+    ?assertEqual(?LIST_OCCUPANTS_DOC, Query),
+    ?assertEqual(#{<<"room">> => ?ROOM}, Variables).
+
+list_documents_are_constants_test() ->
+    Queries = [
+        element(1, decoded(geo_xmpp_admin:list_rooms_request(?ADMIN, <<"a@b">>, <<"c@d">>))),
+        element(1, decoded(geo_xmpp_admin:list_members_request(?ADMIN, <<"a@b">>))),
+        element(1, decoded(geo_xmpp_admin:list_occupants_request(?ADMIN, <<"a@b">>)))
+    ],
+    [?assertEqual(nomatch, binary:match(Q, <<"a@b">>)) || Q <- Queries].
+
+rooms_ok(Rooms) ->
+    muc_ok(<<"listRooms">>, #{<<"rooms">> => Rooms}).
+
+parse_list_rooms_test_() ->
+    Parse = fun geo_xmpp_admin:parse_list_rooms/2,
+    [
+        ?_assertEqual(
+            {ok, [?ROOM, <<"lobby@muc.chaterl.localhost">>]},
+            Parse(
+                200,
+                rooms_ok([
+                    #{<<"jid">> => ?ROOM}, #{<<"jid">> => <<"lobby@muc.chaterl.localhost">>}
+                ])
+            )
+        ),
+        ?_assertEqual({ok, []}, Parse(200, rooms_ok([]))),
+        ?_assertEqual({ok, []}, Parse(200, rooms_ok(null))),
+        ?_assertEqual({error, bad_response}, Parse(200, rooms_ok([#{<<"title">> => <<"x">>}]))),
+        ?_assertEqual({error, bad_response}, Parse(200, rooms_ok([#{<<"jid">> => null}]))),
+        ?_assertEqual({error, bad_response}, Parse(200, rooms_ok([<<"x">>]))),
+        ?_assertEqual({error, bad_response}, Parse(200, rooms_ok(<<"x">>))),
+        ?_assertEqual({error, bad_response}, Parse(200, muc_ok(<<"listRooms">>, null)))
+        | common_failures(Parse)
+    ].
+
+member(Jid, Aff) ->
+    #{<<"jid">> => Jid, <<"affiliation">> => Aff}.
+
+parse_list_members_test_() ->
+    Parse = fun geo_xmpp_admin:parse_list_members/2,
+    Ok = fun(Affs) -> muc_ok(<<"listRoomAffiliations">>, Affs) end,
+    Other = <<"u1123456789abcdef0123456789abcdef@chaterl.localhost">>,
+    [
+        ?_assertEqual(
+            {ok, [?JID]},
+            Parse(
+                200,
+                Ok([
+                    member(?OWNER_BARE, <<"OWNER">>),
+                    member(<<"a@chaterl.localhost">>, <<"ADMIN">>),
+                    member(<<"b@chaterl.localhost">>, <<"OUTCAST">>),
+                    member(?JID, <<"MEMBER">>)
+                ])
+            )
+        ),
+        ?_assertEqual(
+            {ok, [?JID, Other]},
+            Parse(
+                200,
+                Ok([
+                    member(?JID, <<"MEMBER">>),
+                    member(Other, <<"MEMBER">>),
+                    member(?JID, <<"MEMBER">>)
+                ])
+            )
+        ),
+        ?_assertEqual({ok, []}, Parse(200, Ok([]))),
+        ?_assertEqual({error, room_not_found}, Parse(200, muc_error(<<"room_not_found">>))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok([#{<<"jid">> => ?JID}]))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok([member(null, <<"MEMBER">>)]))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok([member(?JID, null)]))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok([<<"x">>]))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok(null)))
+        | common_failures(Parse)
+    ].
+
+parse_list_occupants_test_() ->
+    Parse = fun geo_xmpp_admin:parse_list_occupants/2,
+    Ok = fun(Users) -> muc_ok(<<"listRoomUsers">>, Users) end,
+    Other = <<"u1123456789abcdef0123456789abcdef@chaterl.localhost">>,
+    Occ = fun(Jid) -> #{<<"jid">> => Jid} end,
+    [
+        ?_assertEqual(
+            {ok, [?JID, Other]},
+            Parse(
+                200,
+                Ok([
+                    Occ(<<?JID/binary, "/web-1">>),
+                    Occ(<<?JID/binary, "/web-2">>),
+                    Occ(<<Other/binary, "/x">>)
+                ])
+            )
+        ),
+        ?_assertEqual({ok, [?JID]}, Parse(200, Ok([Occ(?JID)]))),
+        ?_assertEqual({ok, []}, Parse(200, Ok([]))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok([Occ(null), Occ(?JID)]))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok([#{<<"nick">> => <<"x">>}]))),
+        ?_assertEqual({error, bad_response}, Parse(200, Ok(null))),
+        ?_assertEqual({error, room_not_found}, Parse(200, muc_error(<<"room_not_found">>)))
+        | common_failures(Parse)
+    ].

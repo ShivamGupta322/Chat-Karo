@@ -50,13 +50,20 @@ room_access_test_() ->
         fun revoke_guard_non_cell_room/0,
         fun revoke_guard_foreign_domain/0,
         fun assign_guard_failure_dropped_not_requeued/0,
-        fun assign_revoke_crash_still_ok_and_requeues/0
+        fun assign_revoke_crash_still_ok_and_requeues/0,
+        fun slow_path_casts_room_loaded_once/0,
+        fun load_to_revoke_casts_room_loaded_once/0,
+        fun fast_path_never_casts_room_loaded/0,
+        fun failed_load_never_casts_room_loaded/0,
+        fun load_casts_before_owner_exit/0
     ]}.
 
 setup() ->
     ok = meck:new(geo_xmpp_admin, []),
     ok = meck:new(geo_session, [passthrough]),
     ok = meck:new(geo_membership, []),
+    ok = meck:new(geo_reconcile, []),
+    ok = meck:expect(geo_reconcile, room_loaded, fun(_) -> ok end),
     ?TABLE = ets:new(?TABLE, [named_table, public, bag]),
     ?TRACE = ets:new(?TRACE, [named_table, public, ordered_set]),
     ok = logger:add_handler(?HANDLER, ?MODULE, #{level => all}),
@@ -399,6 +406,52 @@ assign_revoke_crash_still_ok_and_requeues() ->
     [Report] = revokes(),
     ?assertEqual(#{event => room_revoke_failed, step => crash, reason => error}, Report),
     ?assertEqual([], failures()).
+
+%%% geo_reconcile hook (ADR-022) -------------------------------------------------------------
+
+slow_path_casts_room_loaded_once() ->
+    stub(#{set_member => [{error, room_not_found}, ok]}),
+    ok = geo_room_access:grant(ctx(), ?ROOM, ?USER),
+    ?assertEqual([?ROOM], loaded()),
+    ?assertEqual([set_member, create_room, configure_room, exit_room, set_member], calls()).
+
+load_to_revoke_casts_room_loaded_once() ->
+    tstub(#{settle => [{ok, [?OLD]}], set_none => [{error, room_not_found}, ok]}),
+    ok = geo_room_access:assign(ctx(), ?ROOM, ?USER),
+    ?assertEqual([?OLD], loaded()).
+
+fast_path_never_casts_room_loaded() ->
+    stub(#{set_member => [ok]}),
+    ok = geo_room_access:grant(ctx(), ?ROOM, ?USER),
+    tstub(#{settle => [{ok, [?OLD]}]}),
+    ok = geo_room_access:assign(ctx(), ?ROOM, ?USER),
+    ?assertEqual([], loaded()).
+
+failed_load_never_casts_room_loaded() ->
+    stub(#{set_member => [{error, room_not_found}], configure_room => [{error, bad_response}]}),
+    {error, failed} = geo_room_access:grant(ctx(), ?ROOM, ?USER),
+    ?assertEqual([], loaded()),
+    meck:reset(geo_xmpp_admin),
+    stub(#{set_member => [{error, room_not_found}], create_room => [{error, unavailable}]}),
+    {error, unavailable} = geo_room_access:grant(ctx(), ?ROOM, ?USER),
+    ?assertEqual([], loaded()).
+
+%% After create + configure, before the owner's ghost leaves.
+load_casts_before_owner_exit() ->
+    stub(#{set_member => [{error, room_not_found}, ok]}),
+    Self = self(),
+    meck:expect(geo_reconcile, room_loaded, fun(R) ->
+        Self ! {loaded, R, [F || {_, {geo_xmpp_admin, F, _}, _} <- meck:history(geo_xmpp_admin)]},
+        ok
+    end),
+    ok = geo_room_access:grant(ctx(), ?ROOM, ?USER),
+    receive
+        {loaded, ?ROOM, Seen} -> ?assertEqual([set_member, create_room, configure_room], Seen)
+    after 1000 -> error(no_cast)
+    end.
+
+loaded() ->
+    [R || {_Pid, {geo_reconcile, room_loaded, [R]}, _Ret} <- meck:history(geo_reconcile)].
 
 %%% Helpers --------------------------------------------------------------------------------
 

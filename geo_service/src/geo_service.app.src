@@ -7,7 +7,8 @@
         geo_mongo_topology,
         geo_mongo_probe,
         mc_pool_sup,
-        geo_membership
+        geo_membership,
+        geo_reconcile
     ]},
     {mod, {geo_service_app, []}},
     {applications, [
@@ -20,7 +21,9 @@
         %% Read by the mongodb driver via application:get_env/1 in the CALLING process's
         %% application; the default is infinity (a hung Mongo would block callers forever).
         %% Not host/port/secret.
-        {mc_worker_call_timeout, 5000}
+        {mc_worker_call_timeout, 5000},
+        %% Delay before the first membership reconciliation sweep (ADR-022). Not in sys.config.src.
+        {reconcile_start_delay_ms, 5000}
     ]},
     {modules, []}
 ]}.
