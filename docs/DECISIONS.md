@@ -115,7 +115,8 @@ browser styling. Nothing about branding had been decided before.
 
 ## ADR-010 — Web client resilience: reconnect and keepalive
 **Status:** Accepted (Phase 2, slice 2b-1, 2026-11-18). Amended by ADR-011: joins no longer request MUC history;
-history comes from MAM.
+history comes from MAM. Amended 2026-12-02 (see "Amendment: WebSocket idle timeout" after Consequences): every idle
+client was being dropped after 60 s.
 **Context:** Sessions dropped on network blips, server restarts and backgrounded tabs. The 2a client then sent users back
 to the login form, lost their room and left ghost occupants holding their nickname on the server.
 **Decision:**
@@ -148,7 +149,8 @@ to the login form, lost their room and left ghost occupants holding their nickna
   doesn't survive a server restart (the main outage we handle). Reconnect + rejoin with history (and the MAM gap fill in
   2b-2) is simpler. Revisit only if MAM catch-up proves insufficient.
 - **Server `mod_ping`:** `send_pings`, 60 s inactivity interval, `timeout_action = "kill"`, 32 s ping timeout. It reaps
-  dead or frozen sessions in ~92 s and frees their nicknames. The client answers XEP-0199 pings with `type='result'`.
+  dead or frozen sessions in ~92 s (amended: ~124 s after the client's last stanza, see the amendment below) and frees
+  their nicknames. The client answers XEP-0199 pings with `type='result'`.
   - Live: a non-answering session was reaped in ~2 min, versus ghost occupants lasting 99 s+ (Probe A) and >241 s
     without mod_ping.
   - Caveat: the server's own ping to our app wasn't observable in testing, because client probes kept traffic inside
@@ -176,6 +178,58 @@ to the login form, lost their room and left ghost occupants holding their nickna
   ADR-008 shim. It is guarded, with a one-time warning if the field is missing. Re-check on any Strophe upgrade.
 - Under continuous visibility flapping the countdown keeps restarting, while real attempts happen at most every 5 s.
   That's acceptable load, but the countdown can mislead.
+
+### Amendment: WebSocket idle timeout (2026-12-02)
+**Finding.**
+- `mod_websockets` passes its `timeout` option to cowboy as the connection's `idle_timeout`. The 6.2.1 default is 60 000 ms
+  (`src/mod_websockets.erl` `config_spec/0` defaults; `init/2` → `#{idle_timeout => Timeout}`), and our template did not set it.
+- Cowboy 2.9.0 re-arms that timer only on data received from the client (`cowboy_websocket:loop/3`, `loop_timeout/1`); what the
+  server sends doesn't count. On expiry it closes the WebSocket with code 1000.
+- mod_ping (6.2.1 `mod_ping.erl`) re-arms its timer to `ping_interval` on every stanza the client sends. When that fires,
+  `ping_c2s_handler(ping, _)` does not ping yet: it waits `ping_req_timeout` before sending the ping, then `ping_req_timeout`
+  again for the reply before `timeout_action = kill`. So the first ping comes `ping_interval + ping_req_timeout` = 60 + 32 = 92 s
+  after the client's last stanza, and a non-answering client is killed at 60 + 2 × 32 = 124 s. (The 2b-1 caveat above said this
+  ping "wasn't observable"; it is now measured.)
+- With the 60 s default, every client that sent nothing for 60 s was closed before the server's first ping. The web client sends no
+  periodic traffic (its liveness probe is event-driven), so an open tab in a quiet room reconnected about once a minute.
+- **The ghosts are orphaned c2s sessions, not stream-management resumption** (the client never enables XEP-0198):
+  `mod_websockets:terminate/3` is a no-op, and `mongoose_c2s` is started under `mongoose_c2s_sup` (`mongoose_c2s:start/2`) and
+  neither links to nor monitors the WebSocket process. When the socket is closed abruptly, the old session keeps its MUC
+  occupancy and nickname until mod_ping's ping goes unanswered and the kill lands (~124 s after its last stanza). The reconnected
+  client then joins as `name-2`. A clean sign-out (`<close/>`) ends the stream and leaves no ghost. Earlier entries (ADR-021, ADR-022
+  and the 3e-3/3f-1 carry-forwards) call these "stream-management ghosts"; they are orphaned c2s sessions.
+
+**Decision.**
+- Set `[[listen.http.handlers.mod_websockets]] timeout = 150000` in `infra/mongooseim/mongooseim.toml.tmpl`.
+- **Rule: `timeout > ping_interval + 2 × ping_req_timeout`** (today 150 s > 124 s); change them together. A live client's pong
+  arrives ~92 s after its last stanza and resets both timers; a dead client is killed by mod_ping at ~124 s, which also closes the
+  socket. If cowboy's timer ever fired first, it would close only the socket and orphan the session again, which is the bug being
+  fixed. Example trap: `ping_req_timeout = 60` gives a 180 s cycle, above this backstop.
+- `timeout` is read when the listener starts: apply it with a container recreate, so `entrypoint.sh` re-renders the template.
+- Rejected for now: a client keepalive timer (more traffic, a web change, and the server-side fix is enough), and `ping_rate`
+  (WebSocket ping frames from the server). `ping_rate` stays deferred to Phase 6. Browser auto-pongs would reset cowboy's and a
+  proxy's idle timers, but not mod_ping, because WebSocket pongs are not stanzas.
+
+**Consequences.**
+- Idle drops are gone. **Any abrupt socket close still leaves a ghost for up to ~124 s after the client's last stanza**: a network
+  blip, a frozen or background tab, or a proxy timeout. This change removes only the idle trigger. Shortening `ping_interval`
+  would shorten that window (ROADMAP carry-forward).
+- ADR-010 backoff: before the fix, idle drops at 56–60 s came just before the "reset after 60 s of stable connection" threshold, so
+  the backoff step could climb across idle reconnects. Idle tabs now reach the reset. MongooseIM restart behaviour is unchanged.
+- **Phase 6 reverse proxy:** an idle session has no server-to-client traffic for up to ~92 s. A proxy idle or read timeout of 60 s
+  (nginx's default `proxy_read_timeout`; many load balancers too) would bring the drops back. The proxy timeout must exceed
+  150 s, or `ping_rate` (< 60 s) must be enabled.
+- Resource use is negligible. Authenticated sessions are reaped by mod_ping at ~124 s, and pre-auth states are capped by
+  `c2s_state_timeout` (5 s). A socket that upgrades and then sends nothing can now hold one of the 1024 `max_connections` for 150 s
+  instead of 60 s; keep this in mind for Phase 6 per-IP connection limits.
+
+**Live evidence (2026-12-02, recreated mongooseim):**
+- Before (default 60 s): a raw client idle from session start closed at 60 s, code 1000, with no server ping received. A real web
+  tab joined at spot A and left idle closed (code 1000) and reconnected at 56 s and 117 s; the room then listed `idle_one-2` and a
+  second ghost for one person.
+- After (150 s): a raw client that answers pings stayed open for 200 s (server pings at 92 s and 184 s, both answered). A client that
+  ignores pings was pinged at 92 s and closed at 124 s by mod_ping, before the backstop. The web tab, joined at spot A, stayed
+  "Online" for 181 s idle with 0 socket closes and exactly one occupant (no idle-drop ghosts).
 
 ## ADR-011 — Room history via MAM
 **Status:** Accepted (Phase 2, slice 2b-2a, 2026-11-18). Amends ADR-010. **Extended by ADR-012**, which also corrects

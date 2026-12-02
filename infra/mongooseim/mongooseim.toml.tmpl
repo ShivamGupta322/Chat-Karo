@@ -23,6 +23,13 @@
   [[listen.http.handlers.mod_websockets]]
     host = "_"
     path = "/ws-xmpp"
+    # Idle timeout (ms) of the WebSocket connection (passed to cowboy as idle_timeout; 6.2.1 default 60000; reset
+    # only by data the client sends). mod_ping pings ping_interval + ping_req_timeout (60 + 32 = 92 s) after the
+    # client's last stanza and kills a silent client at ping_interval + 2 * ping_req_timeout (124 s).
+    # RULE: timeout > ping_interval + 2 * ping_req_timeout. Change them together. If this fired first it would close
+    # only the socket and orphan the session (a ghost nickname until mod_ping kills it). With the 60 s default every
+    # idle client was dropped before the first ping (ADR-010 amendment). Applied on container recreate.
+    timeout = 150000
 
 # Admin GraphQL API for geo_service (user registration, room management).
 # Bound on all interfaces INSIDE the Docker network only — the port is not published to the host.
@@ -85,7 +92,8 @@
 # XEP-0199: answer client pings and reap dead/frozen sessions (frees MUC nicks). ADR-010.
 [modules.mod_ping]
   send_pings = true
-  ping_interval = 60        # seconds of client inactivity before the server pings
+  ping_interval = 60        # seconds after the client's last stanza; the ping follows ping_req_timeout later (92 s),
+                            # kill at ping_interval + 2 * ping_req_timeout (124 s). Keep mod_websockets timeout above that.
   timeout_action = "kill"
   ping_req_timeout = 32     # seconds to wait for the pong
 

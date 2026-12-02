@@ -103,11 +103,15 @@ Carry-forward from 3f-2 (ADR-021):
 - Investigate the intermittent `mc_server` noproc crash report seen once by `logs_contain_no_coordinates` (round 1 of 3f-2).
 
 Carry-forward from 3f-3 (ADR-022):
-- **Priority, before user testing:** an idle raw XMPP client that answers XEP-0199 pings dropped in under 75 s (ADR-022 live
-  evidence). Check the 6.2.1 `mod_websockets` `timeout` default against mod_ping's `ping_interval = 60`; log close code/time and
-  server ping times from a script; leave a visible web tab idle in a quiet room for 3 minutes and watch for reconnects. Fix options:
-  `mod_websockets` `timeout` above the ping interval, `ping_rate`, a lower `ping_interval`, or a ~30 s client keepalive (ADR-010
-  amendment or new ADR).
+- ~~Priority: idle WebSocket drops~~ RESOLVED 2026-12-02 (ADR-010 amendment): `mod_websockets` `timeout` defaulted to 60 s and
+  closed every idle client before mod_ping's first ping (~92 s), so idle tabs reconnected every minute and left ghost nicknames.
+  Set to 150 s; verified live (idle web tab 181 s with 0 reconnects and no idle-drop ghosts; dead clients still reaped at ~124 s).
+- Ghosts on abrupt closes remain: an abruptly closed socket (network blip, frozen/background tab, proxy timeout) leaves an
+  orphaned c2s session holding the nickname until mod_ping kills it (~124 s after the client's last stanza; ADR-010 amendment).
+  Options: a lower `ping_interval`/`ping_req_timeout` (keep `mod_websockets` `timeout` above `ping_interval + 2 × ping_req_timeout`),
+  or a Phase 6 change. Idle drops are now ruled out as a cause of the background-tab drops (Phase 2 carry-forward).
+- Phase 6 reverse proxy: its idle/read timeout must exceed 150 s (nginx's default `proxy_read_timeout` of 60 s would bring the
+  idle drops back), or enable `ping_rate` below 60 s.
 - `geo_reconcile`: treat deadline exhaustion after a late lock grant as `busy`, not `unavailable` (no false `reconcile_deferred`,
   no queue backoff); no double `rooms` count on re-list; tag timer messages with their ref; don't reset `attempt` in `listed/2`
   while a room backoff is armed; define `sweep_now` mid-sweep semantics; tidy `geo_auth` duplicate comment.
