@@ -1,10 +1,11 @@
-%% Persistence for rooms and profiles; never coordinates. Only cells go in and out: no function
-%% here accepts a latitude or longitude, so a raw coordinate can neither be stored nor reach a
-%% driver log line. The stored centre is the centre of the geohash cell. A profile holds only
-%% the XMPP localpart, the nickname, its state and timestamps (ADR-017).
+%% Persistence for rooms and profiles; never coordinates. No function here accepts a latitude,
+%% a longitude or a cell, so a raw coordinate can neither be stored nor reach a driver log line.
+%% Rooms hold no location; ids are opaque (ADR-023): the document is the room name, the precision
+%% and two timestamps. A profile holds only the XMPP localpart, the nickname, its state and
+%% timestamps (ADR-017).
 -module(geo_store).
 
--export([touch_room/1, touch_room/2, get_room/1]).
+-export([touch_room/2, touch_room/3, get_room/1]).
 -export([create_pending_profile/3, activate_profile/1, delete_profile/1, get_profile/1]).
 -export_type([room/0, profile/0]).
 
@@ -17,8 +18,6 @@
 -type room() :: #{
     id := binary(),
     precision := geo_cell:precision(),
-    geohash := binary(),
-    center := geo_cell:geojson_point(),
     created_at := erlang:timestamp(),
     last_active_at := erlang:timestamp()
 }.
@@ -30,34 +29,32 @@
     created_at := erlang:timestamp()
 }.
 
--spec touch_room(geo_cell:cell()) ->
+-spec touch_room(RoomId :: binary(), geo_cell:precision()) ->
     {ok, created | updated} | {error, mongo_unavailable | write_failed}.
-touch_room(Cell) ->
-    touch_room(Cell, os:timestamp()).
+touch_room(RoomId, Precision) ->
+    touch_room(RoomId, Precision, os:timestamp()).
 
 %% Upsert keyed by the room id. Two concurrent first touches can both try to insert; the loser
 %% gets a duplicate-key error, and a single retry then takes the update path.
--spec touch_room(geo_cell:cell(), Now :: erlang:timestamp()) ->
+-spec touch_room(RoomId :: binary(), geo_cell:precision(), Now :: erlang:timestamp()) ->
     {ok, created | updated} | {error, mongo_unavailable | write_failed}.
-touch_room(Cell, Now) ->
-    case upsert(Cell, Now) of
-        {error, {write_failed, ?DUPLICATE_KEY}} -> finish(upsert(Cell, Now));
+touch_room(RoomId, Precision, Now) ->
+    case upsert(RoomId, Precision, Now) of
+        {error, {write_failed, ?DUPLICATE_KEY}} -> finish(upsert(RoomId, Precision, Now));
         Other -> finish(Other)
     end.
 
--spec upsert(geo_cell:cell(), erlang:timestamp()) ->
+-spec upsert(binary(), geo_cell:precision(), erlang:timestamp()) ->
     {ok, geo_mongo:write_result()} | {error, geo_mongo:write_error()}.
-upsert(#{precision := Precision, geohash := Hash} = Cell, Now) ->
+upsert(RoomId, Precision, Now) ->
     Update = #{
         <<"$set">> => #{<<"lastActiveAt">> => Now},
         <<"$setOnInsert">> => #{
             <<"precision">> => Precision,
-            <<"geohash">> => Hash,
-            <<"center">> => geo_cell:centre_geojson(Cell),
             <<"createdAt">> => Now
         }
     },
-    geo_mongo:update_one(?ROOMS, #{<<"_id">> => geo_cell:room_id(Cell)}, Update, #{upsert => true}).
+    geo_mongo:update_one(?ROOMS, #{<<"_id">> => RoomId}, Update, #{upsert => true}).
 
 -spec finish({ok, geo_mongo:write_result()} | {error, geo_mongo:write_error()}) ->
     {ok, created | updated} | {error, mongo_unavailable | write_failed}.
@@ -66,10 +63,10 @@ finish({ok, #{upserted := false}}) -> {ok, updated};
 finish({error, mongo_unavailable}) -> {error, mongo_unavailable};
 finish({error, {write_failed, _}}) -> {error, write_failed}.
 
--spec get_room(geo_cell:cell()) ->
+-spec get_room(RoomId :: binary()) ->
     {ok, room()} | not_found | {error, mongo_unavailable | bad_document}.
-get_room(Cell) ->
-    case geo_mongo:find_one(?ROOMS, #{<<"_id">> => geo_cell:room_id(Cell)}, #{}) of
+get_room(RoomId) ->
+    case geo_mongo:find_one(?ROOMS, #{<<"_id">> => RoomId}, #{}) of
         {ok, Doc} -> decode(Doc);
         not_found -> not_found;
         {error, mongo_unavailable} -> {error, mongo_unavailable}
@@ -79,24 +76,20 @@ get_room(Cell) ->
 decode(#{
     <<"_id">> := Id,
     <<"precision">> := Precision,
-    <<"geohash">> := Hash,
-    <<"center">> := Center,
     <<"createdAt">> := {_, _, _} = CreatedAt,
     <<"lastActiveAt">> := {_, _, _} = LastActiveAt
 }) when
-    is_binary(Id), is_integer(Precision), is_binary(Hash), is_map(Center)
+    Precision =:= 5; Precision =:= 6; Precision =:= 7
 ->
-    case geo_cell:parse_cell(Precision, Hash) of
-        {ok, #{precision := P}} ->
+    case geo_room_name:is_room_id(Id) of
+        true ->
             {ok, #{
                 id => Id,
-                precision => P,
-                geohash => Hash,
-                center => Center,
+                precision => Precision,
                 created_at => CreatedAt,
                 last_active_at => LastActiveAt
             }};
-        {error, invalid_cell} ->
+        false ->
             {error, bad_document}
     end;
 decode(_) ->

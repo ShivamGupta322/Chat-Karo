@@ -14,6 +14,7 @@
         {mongo_tls_ca_file, "${MONGO_TLS_CA_FILE}"},
         {mongo_pool_size, "${MONGO_POOL_SIZE}"},
         {jwt_secret, "${JWT_SECRET}"},
+        {room_name_secret, "${ROOM_NAME_SECRET}"},
         {xmpp_domain, "${XMPP_DOMAIN}"},
         {xmpp_room_owner, "${XMPP_ROOM_OWNER}"},
         {mim_admin_url, "${MONGOOSEIM_ADMIN_URL}"},

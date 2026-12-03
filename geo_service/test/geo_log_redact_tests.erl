@@ -7,6 +7,9 @@
 
 -define(SECRET, <<"s3cret-pw-1x1x">>).
 -define(MASK, <<"[REDACTED]">>).
+-define(ROOM_MASK, <<"[REDACTED:room]">>).
+
+-export([log/2]).
 
 event(Msg) -> #{level => error, msg => Msg, meta => #{}}.
 
@@ -151,9 +154,95 @@ short_or_partial_values_untouched_test() ->
     Event = event({report, #{a => <<"xp1_short">>, b => <<"eyJ">>, c => <<"eyJhbGci.eyJ">>}}),
     ?assertEqual(Event, geo_log_redact:filter(Event, geo_log_redact:args([]))).
 
+%%% Opaque room names (ADR-023) ------------------------------------------------------------
+
+-define(ROOM_KEY, <<"room-key-0123456789-abcdefghijklmnop">>).
+-define(ROOM, <<"r_nbb4vyrjjtcyurctiqll4i5p6l">>).
+
+room_name_masked_everywhere_test() ->
+    ?assertEqual({report, #{r => ?ROOM_MASK}}, run_pat({report, #{r => ?ROOM}})),
+    ?assertEqual(
+        {report, #{r => "[REDACTED:room]"}}, run_pat({report, #{r => binary_to_list(?ROOM)}})
+    ),
+    ?assertEqual(
+        {report, #{a => [{b, #{c => ?ROOM_MASK}}]}},
+        run_pat({report, #{a => [{b, #{c => ?ROOM}}]}})
+    ),
+    ?assertEqual(
+        {report, [<<"room [REDACTED:room]@muc.x joined">>]},
+        run_pat({report, [<<"room ", (?ROOM)/binary, "@muc.x joined">>]})
+    ),
+    ?assertEqual(
+        {"room ~s ~p", ["[REDACTED:room]", {x, ?ROOM_MASK}]},
+        run_pat({"room ~s ~p", [binary_to_list(?ROOM), {x, ?ROOM}]})
+    ).
+
+room_name_lookalikes_untouched_test() ->
+    Event = event(
+        {report, #{
+            a => <<"user_abcdefghijklmnopqrstuvwxyz">>,
+            %% 25 and 27 characters, and an uppercase name
+            b => <<"r_abcdefghijklmnopqrstuvwxy">>,
+            c => <<"r_abcdefghijklmnopqrstuvwxyza">>,
+            d => <<"r_ABCDEFGHIJKLMNOPQRSTUVWXYZ">>
+        }}
+    ),
+    ?assertEqual(Event, geo_log_redact:filter(Event, geo_log_redact:args([]))).
+
+room_name_key_redacted_as_static_secret_test() ->
+    Args = geo_log_redact:args([?ROOM_KEY]),
+    #{msg := Out} = geo_log_redact:filter(event({report, #{k => ?ROOM_KEY}}), Args),
+    ?assertEqual({report, #{k => ?MASK}}, Out).
+
 run_pat(Msg) ->
     #{msg := Out} = geo_log_redact:filter(event(Msg), geo_log_redact:args([])),
     Out.
+
+%% Regression (3g round 2): room names have their own mask, so a log scan for `REDACTED:room`
+%% (the CT suites do this) can detect a code path that logs a name. With the plain mask every
+%% such scan would stay green by construction.
+room_name_has_distinct_mask_test() ->
+    ?assertEqual({report, #{room => ?ROOM_MASK}}, run_pat({report, #{room => ?ROOM}})),
+    %% every other secret keeps the plain mask
+    ?assertEqual({report, #{p => ?MASK}}, run_pat({report, #{p => ?XP}})),
+    ?assertEqual({report, [?MASK]}, run_session({report, [?ADMIN_PW]})),
+    ?assertEqual(
+        {report, #{room => ?ROOM_MASK, p => ?MASK}},
+        run_pat({report, #{room => ?ROOM, p => ?XP}})
+    ),
+    %% the room-name key is a static secret: plain mask
+    #{msg := Out} = geo_log_redact:filter(
+        event({report, #{k => ?ROOM_KEY}}), geo_log_redact:args([?ROOM_KEY])
+    ),
+    ?assertEqual({report, #{k => ?MASK}}, Out).
+
+%% Through the real logger with the filter installed: a deliberately injected room-name log line
+%% reaches the handler as [REDACTED:room], never as the name, and the CT-style scan finds it.
+injected_room_leak_is_caught_through_logger_test() ->
+    Self = self(),
+    HandlerId = geo_redact_tests_capture,
+    try
+        ok = geo_log_redact:install([]),
+        ok = logger:add_handler(HandlerId, ?MODULE, #{config => #{test_pid => Self}}),
+        logger:error(#{event => test_room_leak, room => ?ROOM}),
+        Event =
+            receive
+                {captured, #{msg := {report, #{event := test_room_leak}}} = E} -> E
+            after 2000 -> error(no_event_captured)
+            end,
+        Text = lists:flatten(io_lib:format("~0p", [Event])),
+        ?assertNotEqual(nomatch, string:find(Text, "[REDACTED:room]")),
+        ?assertEqual(nomatch, string:find(Text, binary_to_list(?ROOM))),
+        ?assertMatch({match, _}, re:run(Text, "REDACTED:room"))
+    after
+        _ = logger:remove_handler(HandlerId),
+        geo_log_redact:uninstall()
+    end.
+
+%% logger handler callback for the test above
+log(Event, #{config := #{test_pid := Pid}}) ->
+    Pid ! {captured, Event},
+    ok.
 
 %%% Coordinates (ADR-018) -------------------------------------------------------------------
 

@@ -199,7 +199,7 @@ check_body(Correct) ->
 
 %%% MUC operations (ADR-020) ----------------------------------------------------------------
 
--define(ROOM, <<"g7_u4pruyd@muc.chaterl.localhost">>).
+-define(ROOM, <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost">>).
 -define(OWNER_FULL, <<"nearby-rooms@chaterl.localhost/geo_service">>).
 -define(SET_MEMBER_DOC,
     <<"mutation SetMember($room: BareJID!, $user: JID!) { muc { setUserAffiliation(room: $room, user: $user, affiliation: MEMBER) } }">>
@@ -334,7 +334,7 @@ parse_create_room_test_() ->
         %% a different jid is not the room we asked for
         ?_assertEqual(
             {error, bad_response},
-            Parse(200, muc_ok(<<"createInstantRoom">>, #{<<"jid">> => <<"g7_other@muc.x">>}))
+            Parse(200, muc_ok(<<"createInstantRoom">>, #{<<"jid">> => <<"r_other@muc.x">>}))
         ),
         ?_assertEqual({error, owner_missing}, Parse(200, muc_error(<<"user_not_found">>))),
         ?_assertEqual({error, bad_response}, Parse(200, muc_error(<<"room_not_found">>))),

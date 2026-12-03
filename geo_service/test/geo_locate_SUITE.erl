@@ -30,6 +30,7 @@
     bad_charset_415/1,
     mongo_unavailable_503/1,
     grants_membership/1,
+    opaque_room_names/1,
     same_cell_one_set_member/1,
     admin_unavailable_503/1,
     admin_unauthorized_500/1,
@@ -71,10 +72,10 @@
 -define(ADMIN_PASSWORD, "ct-admin-password").
 -define(DOMAIN, "chaterl.localhost").
 %% The cell room of the A/B sentinels.
--define(ROOM_A, <<"g7_u4pruyd@muc.chaterl.localhost">>).
+-define(ROOM_A, <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost">>).
 -define(HANDLER, geo_locate_ct_capture).
 -define(BODY_200,
-    <<"{\"cell\":\"u4pruyd\",\"precision\":7,\"range\":\"block\",\"room_jid\":\"g7_u4pruyd@muc.chaterl.localhost\"}">>
+    <<"{\"cell\":\"u4pruyd\",\"precision\":7,\"range\":\"block\",\"room_jid\":\"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost\"}">>
 ).
 -define(BODY_401,
     <<"{\"error\":\"unauthorized\",\"message\":\"A valid bearer token is required.\"}">>
@@ -120,6 +121,7 @@ all() ->
         validation,
         bad_charset_415,
         grants_membership,
+        opaque_room_names,
         same_cell_one_set_member,
         admin_unavailable_503,
         admin_unauthorized_500,
@@ -181,10 +183,6 @@ init_per_suite(Config) ->
             {true, #{<<"ok">> := Ok}} = run_command(#{
                 <<"createIndexes">> => <<"rooms">>,
                 <<"indexes">> => [
-                    #{
-                        <<"key">> => #{<<"center">> => <<"2dsphere">>},
-                        <<"name">> => <<"center_2dsphere">>
-                    },
                     #{
                         <<"key">> => #{<<"lastActiveAt">> => 1},
                         <<"name">> => <<"lastActiveAt_ttl">>,
@@ -259,15 +257,13 @@ locate_200_block(_Config) ->
     <<"application/json">> = maps:get(<<"content-type">>, Headers),
     <<"no-store">> = maps:get(<<"cache-control">>, Headers),
     <<"nosniff">> = maps:get(<<"x-content-type-options">>, Headers),
-    {ok, Doc} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => <<"g7_u4pruyd">>}, #{}),
-    [<<"_id">>, <<"center">>, <<"createdAt">>, <<"geohash">>, <<"lastActiveAt">>, <<"precision">>] =
+    {ok, Doc} = geo_mongo:find_one(
+        <<"rooms">>, #{<<"_id">> => <<"r_nbb4vyrjjtcyurctiqll4i5p6l">>}, #{}
+    ),
+    %% Exactly four keys: no geohash, no centre, no coordinates (ADR-023).
+    [<<"_id">>, <<"createdAt">>, <<"lastActiveAt">>, <<"precision">>] =
         lists:sort(maps:keys(Doc)),
     7 = maps:get(<<"precision">>, Doc),
-    <<"u4pruyd">> = maps:get(<<"geohash">>, Doc),
-    #{<<"type">> := <<"Point">>, <<"coordinates">> := Coordinates} = maps:get(<<"center">>, Doc),
-    {ok, {CLat, CLng}} = geohash:centre(<<"u4pruyd">>),
-    [CLng, CLat] = Coordinates,
-    true = Coordinates =/= [10.4074419, 57.6491137],
     nomatch = string:find(printed(Doc), ?A_LAT),
     nomatch = string:find(printed(Doc), ?A_LNG),
     Created = maps:get(<<"createdAt">>, Doc),
@@ -275,31 +271,38 @@ locate_200_block(_Config) ->
 
 same_cell_updates(_Config) ->
     {200, _, First} = locate(?BODY_A),
-    {ok, Doc1} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => <<"g7_u4pruyd">>}, #{}),
+    {ok, Doc1} = geo_mongo:find_one(
+        <<"rooms">>, #{<<"_id">> => <<"r_nbb4vyrjjtcyurctiqll4i5p6l">>}, #{}
+    ),
     timer:sleep(20),
     {200, _, Second} = locate(?BODY_B),
     %% Created and updated are indistinguishable from the outside.
     First = Second,
     ?BODY_200 = Second,
     1 = count_rooms(),
-    {ok, Doc2} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => <<"g7_u4pruyd">>}, #{}),
+    {ok, Doc2} = geo_mongo:find_one(
+        <<"rooms">>, #{<<"_id">> => <<"r_nbb4vyrjjtcyurctiqll4i5p6l">>}, #{}
+    ),
     Created1 = maps:get(<<"createdAt">>, Doc1),
     Created1 = maps:get(<<"createdAt">>, Doc2),
     true = maps:get(<<"lastActiveAt">>, Doc2) > maps:get(<<"lastActiveAt">>, Doc1),
-    [<<"_id">>, <<"center">>, <<"createdAt">>, <<"geohash">>, <<"lastActiveAt">>, <<"precision">>] =
+    [<<"_id">>, <<"createdAt">>, <<"lastActiveAt">>, <<"precision">>] =
         lists:sort(maps:keys(Doc2)).
 
 ranges(_Config) ->
     {200, _, Neighbourhood} = locate(body_with(<<"\"range\":\"neighbourhood\"">>)),
     #{<<"cell">> := <<"u4pruy">>, <<"precision">> := 6, <<"room_jid">> := Jid6} =
         json:decode(Neighbourhood),
-    <<"g6_u4pruy@muc.chaterl.localhost">> = Jid6,
+    <<"r_onaamr6ecnpwtuts625b2ua4c7@muc.chaterl.localhost">> = Jid6,
+    Jid6 = geo_test_rooms:jid(<<"u4pruy">>),
     {200, _, Area} = locate(body_with(<<"\"range\":\"area\"">>)),
     #{<<"cell">> := <<"u4pru">>, <<"precision">> := 5, <<"room_jid">> := Jid5} = json:decode(Area),
-    <<"g5_u4pru@muc.chaterl.localhost">> = Jid5,
-    {ok, D6} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => <<"g6_u4pruy">>}, #{}),
+    <<"r_45xdkaaa6qptueekayrrugkwqy@muc.chaterl.localhost">> = Jid5,
+    {ok, D6} = geo_mongo:find_one(
+        <<"rooms">>, #{<<"_id">> => geo_test_rooms:id(<<"u4pruy">>)}, #{}
+    ),
     6 = maps:get(<<"precision">>, D6),
-    {ok, D5} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => <<"g5_u4pru">>}, #{}),
+    {ok, D5} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => geo_test_rooms:id(<<"u4pru">>)}, #{}),
     5 = maps:get(<<"precision">>, D5),
     {200, _, Default} = locate(?BODY_A),
     {200, _, Block} = locate(body_with(<<"\"range\":\"block\"">>)),
@@ -310,8 +313,10 @@ ranges(_Config) ->
     %% accuracy alone, and never stored.
     {200, _, Alone} = locate(body_with(<<"\"accuracy\":25.5">>)),
     Block = Alone,
-    {ok, Doc} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => <<"g7_u4pruyd">>}, #{}),
-    [<<"_id">>, <<"center">>, <<"createdAt">>, <<"geohash">>, <<"lastActiveAt">>, <<"precision">>] =
+    {ok, Doc} = geo_mongo:find_one(
+        <<"rooms">>, #{<<"_id">> => <<"r_nbb4vyrjjtcyurctiqll4i5p6l">>}, #{}
+    ),
+    [<<"_id">>, <<"createdAt">>, <<"lastActiveAt">>, <<"precision">>] =
         lists:sort(maps:keys(Doc)).
 
 edges(_Config) ->
@@ -537,6 +542,25 @@ mongo_unavailable_503(_Config) ->
         ?BODY_A
     ).
 
+%% Room names are opaque (ADR-023): the same cell gives the same name, another cell another,
+%% the shape is r_ + 26 base32 characters, and the name is what geo_room_name computes.
+opaque_room_names(_Config) ->
+    {200, _, A} = locate(?BODY_A),
+    {200, _, B} = locate(?BODY_B),
+    {200, _, C} = locate(?BODY_C),
+    JidA = room_of(A),
+    JidA = room_of(B),
+    JidC = room_of(C),
+    true = JidA =/= JidC,
+    match = re_find(JidA, "^r_[a-z2-7]{26}@muc\\.chaterl\\.localhost$"),
+    match = re_find(JidC, "^r_[a-z2-7]{26}@muc\\.chaterl\\.localhost$"),
+    {ok, CellA} = geo_cell:parse_cell(7, <<"u4pruyd">>),
+    JidA = geo_room_name:room_jid(geo_test_rooms:key(), CellA, <<"muc.chaterl.localhost">>),
+    JidA = <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost">>,
+    %% no geohash shows in a name
+    nomatch = re_find(JidA, "u4pru"),
+    nomatch = re_find(JidC, "u09|u4pru").
+
 %% A new cell takes the slow path; the user variable is the token's subject, the room the 200's.
 grants_membership(_Config) ->
     Sub = new_sub(),
@@ -544,6 +568,8 @@ grants_membership(_Config) ->
     ?BODY_200 = Body,
     #{<<"room_jid">> := RoomJid} = json:decode(Body),
     [set_member, create, configure, exit, set_member] = ops(),
+    %% the fake MIM only ever saw the opaque room (ADR-023)
+    RoomJid = ?ROOM_A,
     Domain = <<?DOMAIN>>,
     UserJid = <<Sub/binary, "@", Domain/binary>>,
     [First, Create, Configure, Exit, Second] = geo_fake_mim:calls(),
@@ -895,7 +921,7 @@ crash_function_clause_with_args(Config) ->
 %% (c) an unexpected return from the store goes to the catch as case_clause.
 crash_case_clause_after_store(Config) ->
     ok = meck:new(geo_store, [passthrough]),
-    ok = meck:expect(geo_store, touch_room, fun(_Cell) -> {ok, bogus} end),
+    ok = meck:expect(geo_store, touch_room, fun(_Id, _Precision) -> {ok, bogus} end),
     {500, _, B} = locate(?BODY_A),
     #{<<"error">> := <<"internal_error">>} = json:decode(B),
     %% locate_crashed is logged synchronously before the reply; the sleep only waits for
@@ -917,7 +943,9 @@ crash_in_room_access(Config) ->
     #{class := error, reason := injected} = one_crash(Config),
     1 = meck:num_calls(geo_room_access, assign, '_'),
     no_leak(Config),
-    nomatch = re_find(printed(events_since(Config)), "g7_u4pruyd"),
+    nomatch = re_find(printed(events_since(Config)), "r_[a-z2-7]{26}|u4pruyd"),
+    %% The filter masks a logged room name as [REDACTED:room]; seeing that mask means a leak.
+    nomatch = re_find(printed(events_since(Config)), "REDACTED:room"),
     nomatch = re_find(printed(events_since(Config)), "u[0-9a-f]{32}").
 
 %% Last: everything captured during the suite, with the logger at debug.
@@ -950,7 +978,8 @@ logs_contain_no_coordinates(_Config) ->
     %% Neither a room JID nor a pseudonymous subject is ever logged.
     lists:foreach(
         fun(T) ->
-            nomatch = re_find(T, "g7_[0-9a-z]+@muc"),
+            nomatch = re_find(T, "r_[a-z2-7]{26}|u4pru|g7_"),
+            nomatch = re_find(T, "REDACTED:room"),
             nomatch = re_find(T, "u[0-9a-f]{32}")
         end,
         Texts
@@ -1030,7 +1059,7 @@ reconcile_unknown_memberships(Config) ->
     LobbyMember = user_jid(new_sub()),
     Alice = <<"alice@", ?DOMAIN>>,
     Lobby = <<"lobby@muc.", ?DOMAIN>>,
-    Foreign = <<"g7_u4pruyd@muc.evil.example">>,
+    Foreign = geo_test_rooms:jid(<<"u4pruyd">>, <<"muc.evil.example">>),
     ok = geo_fake_mim:load_room(?ROOM_A),
     ok = geo_fake_mim:put_aff(?ROOM_A, W),
     ok = geo_fake_mim:put_aff(?ROOM_A, V),
@@ -1186,7 +1215,8 @@ reconcile_logs_clean(Config) ->
     Events = events_since(Config),
     lists:foreach(
         fun(T) ->
-            nomatch = re_find(T, "g7_[0-9a-z]+@muc"),
+            nomatch = re_find(T, "r_[a-z2-7]{26}|u4pru|g7_"),
+            nomatch = re_find(T, "REDACTED:room"),
             nomatch = re_find(T, "u[0-9a-f]{32}")
         end,
         texts(Events)
@@ -1200,7 +1230,9 @@ reconcile_logs_clean(Config) ->
     lists:foreach(
         fun(R) ->
             maps:foreach(fun(_, V) -> true = is_atom(V) orelse is_integer(V) end, R),
-            nomatch = re_find(printed(R), "g7_|muc\\.|chaterl\\.localhost|nearby-rooms")
+            nomatch = re_find(
+                printed(R), "r_[a-z2-7]{26}|u4pru|g7_|muc\\.|chaterl\\.localhost|nearby-rooms"
+            )
         end,
         Own
     ),
@@ -1350,6 +1382,7 @@ start_app(Hosts, FakePort, ReconcileDelay) ->
             {mongo_tls_ca_file, ""},
             {mongo_pool_size, ""},
             {jwt_secret, ?JWT_SECRET},
+            {room_name_secret, geo_test_rooms:key_string()},
             {xmpp_domain, ?DOMAIN},
             {xmpp_room_owner, "nearby-rooms"},
             {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},

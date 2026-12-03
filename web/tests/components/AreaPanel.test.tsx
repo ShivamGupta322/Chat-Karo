@@ -10,7 +10,7 @@ const CELL = { precision: 7, geohash: 'u4pruyd' } as const;
 const ASSIGNED: RoomAssignment = {
   status: 'assigned',
   cell: CELL,
-  room: { jid: 'g7_u4pruyd@muc.chaterl.localhost', cell: 'u4pruyd' },
+  room: { jid: 'r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost', cell: 'u4pruyd' },
 };
 const LOCATED: AreaState = { status: 'located', cell: CELL, source: 'device', moved: false };
 
@@ -237,13 +237,13 @@ describe('AreaPanel', () => {
     it('never renders a room address while assigned or failed', () => {
       panel(LOCATED);
       expect(document.body.textContent).not.toContain('@muc');
-      expect(document.body.textContent).not.toContain('g7_');
+      expect(document.body.textContent).not.toMatch(/r_[a-z2-7]{26}/);
     });
   });
 
   it('never renders an address or room name', () => {
     panel({ status: 'located', cell: CELL, source: 'dev-pin', moved: true });
     expect(document.body.textContent).not.toContain('@muc');
-    expect(document.body.textContent).not.toContain('g7_');
+    expect(document.body.textContent).not.toMatch(/r_[a-z2-7]{26}/);
   });
 });

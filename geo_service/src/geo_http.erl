@@ -23,9 +23,12 @@ dispatch(
         muc_domain := MucDomain,
         xmpp_domain := XmppDomain,
         room_owner := RoomOwner,
+        room_name_key := RoomNameKey,
         admin := Admin
-    } = SessionCfg
+    } = SessionCfg0
 ) ->
+    %% The room-name key goes to the locate handler only (ADR-023).
+    SessionCfg = maps:remove(room_name_key, SessionCfg0),
     %% The locate handler needs the admin API to grant room membership (ADR-020); it still has no
     %% access to profiles or the session/renew configuration.
     LocateCfg = #{
@@ -33,6 +36,7 @@ dispatch(
         muc_domain => MucDomain,
         xmpp_domain => XmppDomain,
         room_owner => RoomOwner,
+        room_name_key => RoomNameKey,
         admin => Admin
     },
     cowboy_router:compile([

@@ -73,7 +73,7 @@ In production a reverse proxy (Caddy or nginx) terminates TLS and routes `/api` 
    - **Phase 3f (ADR-020): makes the caller a `member` of the cell's members-only room before answering 200** (`geo_room_access:grant/3`, 8 s deadline): one admin call when the room is loaded, otherwise create (as the room-owner account), configure, owner leaves, set member. MongooseIM unavailable or too slow is 503, any other failure 500.
    - **Phase 3f-2 (ADR-021): `geo_room_access:assign/3` wraps the grant in a per-user lock (`geo_membership`) and, after a successful grant, sets the affiliation of the user's previous cell room(s) to NONE (best effort, before the 200)**: the room kicks the user with status 321, the client treats that as part of moving. A revoke failure never changes the answer; it is retried on the user's next locate. No lock within the deadline is 503.
    - **Phase 3f-3 (ADR-022): every room load (`geo_room_access:load_room/3`, slow path of a grant or a revoke) casts `geo_reconcile:room_loaded/1`**, so memberships that stayed in the database while the room was unloaded are reconciled within seconds; the cast is never waited for and does not slow the 200.
-4. The client validates the answer (exact equality with `g<precision>_<cell>@<muc domain>`) and joins `room_jid/nick` through `useAreaRoom` (it never creates a room; a join refused with `registration-required`/`not-allowed` locates once more and rejoins once, then offers "Try again": `useAccessRecovery`, ADR-020); it leaves the old room only after the new assignment has arrived. On failure or location loss it leaves and shows why (retry button, automatic backoff).
+4. The client validates the answer (shape `r_` + 26 base32 characters `@<muc domain>`, ADR-023) and joins `room_jid/nick` through `useAreaRoom` (it never creates a room; a join refused with `registration-required`/`not-allowed` locates once more and rejoins once, then offers "Try again": `useAccessRecovery`, ADR-020); it leaves the old room only after the new assignment has arrived. On failure or location loss it leaves and shows why (retry button, automatic backoff).
 
 ### Moving
 Client-side `geo/` applies hysteresis: it only calls `/api/locate` when the device is ≥ a margin inside
@@ -86,11 +86,11 @@ limited to 24 h by query and periodic purge (see ADR-004).
 ## Room naming
 
 ```
-<prefix><precision>_<geohash>@muc.<domain>
-e.g.  g7_gcpvj0e@muc.chaterl.localhost
+r_<26 base32 chars>@muc.<domain>      r_ + base32lower(first 130 bits of HMAC-SHA256(ROOM_NAME_SECRET, "nearby-room/v1:" + precision + ":" + geohash))
+e.g.  r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost   (test-key example; your name depends on ROOM_NAME_SECRET)
 ```
 
-Room JIDs are deterministic from the cell. The client never builds them: geo_service answers with `room_jid` and the client only checks it for exact equality with that format.
+Room names are opaque (ADR-023): nobody who sees a name can tell its cell, and nothing in geo_service parses a name back into a cell (only `geo_room_name` computes them; guards are format checks). The key is the whole secret. The client never builds names: geo_service answers with `room_jid` and the client only checks its shape and domain. The lobby keeps its name.
 
 ## geo_service (Erlang/OTP)
 
@@ -141,7 +141,7 @@ process (no gen_server). Rate limiting is deferred (Phase 4 and 6 in the roadmap
 replies 500 and logs only `geo_crash:summary/3` (class, atom reason, frame arities), so a crash cannot put the position into
 Cowboy's error line or a crash report (a deliberate, narrow exception to let-it-crash). `geo_log_redact` adds a backstop that
 masks `lat`/`lng`/`lon`/`latitude`/`longitude`/`accuracy` values in maps and in JSON text; it cannot catch bare floats anywhere
-(e.g. stack arguments or exception reasons), so the try/catch is the guarantee. The rooms document is unchanged (six keys, cell centre only).
+(e.g. stack arguments or exception reasons), so the try/catch is the guarantee. The rooms document holds four keys, no location (ADR-023).
 
 **Status (Phase 3e-1):** `POST /api/session/renew` is live (ADR-019). The handler checks the credential shape, then requires an ACTIVE
 profile in Mongo, and only then asks MongooseIM (`checkPassword`, selecting only `correct` because the admin API echoes
@@ -168,6 +168,8 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 
 **Status (Phase 3f-3):** membership reconciliation (ADR-022). `geo_reconcile` (supervised gen_server, child between `geo_membership` and `geo_http`) runs a sweep `reconcile_start_delay_ms` (default 5 s) after start and after a `geo_membership` restart: `listRooms` as the room owner (loaded rooms only), then for every cell room `listRoomAffiliations`, and per `member` under that user's lock: tracked here keep, tracked elsewhere revoke, untracked and in the room adopt (`geo_membership:adopt/2`), untracked and not in the room revoke, occupancy unknown skip. Rooms geo_service loads later are reconciled the same way (queue of at most 4096 rooms, one admin call at a time, 20 ms apart, 4 s per member unit, exponential backoff when MongooseIM is down). The lobby, foreign rooms and the room owner are never touched. Startup and `/api/ready` never wait for it. It logs counts and atoms only (`reconcile_done`, `reconcile_deferred`, `reconcile_failed`, `reconcile_queue_full`) and implements `format_status/1`.
 
+**Status (Phase 3g):** room names are opaque (ADR-023). Every cell room is `r_` + 26 base32 characters of HMAC-SHA256(`ROOM_NAME_SECRET`, cell), computed only by `geo_room_name`; geo_service refuses to start without the key (`bad_config room_name_secret`; it must differ from `JWT_SECRET`) and the key is a redaction secret, never in the session handlers' config. The rooms document is `{_id, precision, createdAt, lastActiveAt}` (no geohash, no centre; `center_2dsphere` dropped). The cell guards of ADR-021/022 are format checks. Remaining residuals (spoofing through `/api/locate`, past-visitor occupant-count monitoring, IQ restore bypassing the reconciler) are listed in ADR-023.
+
 `geohash` API (pure; no logging, no processes; matches `web/src/geo/geohash.ts`):
 
 | Function | Returns |
@@ -186,7 +188,8 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | `geo_mongo_sup` | rest_for_one supervisor for the driver's service processes, the topology and the probe |
 | `geo_mongo_pool_sup` | Registered as `mc_pool_sup`; simple_one_for_one with temporary poolboy children (replaces the driver's transient one) |
 | `geohash` | Pure encode/decode/neighbours — fully unit-tested, property-tested |
-| `geo_cell` | Pure: range → precision, point → cell, cell ↔ room id, room JID, GeoJSON cell centre |
+| `geo_cell` | Pure: range → precision, point → cell (no room names, no stored location) |
+| `geo_room_name` | Pure: opaque room names `r_` + 26 base32 chars (HMAC-SHA256 under `ROOM_NAME_SECRET`), `room_id/2`, `room_jid/3`, format guards `is_room_id/1`, `is_room_jid/2` (ADR-023) |
 | `geo_mongo` | Driver topology child spec, `ready/0`, `ping/0`, `update_one/4`, `find_one/3`, write-result classification |
 | `geo_mongo_probe` | gen_server owning the `geo_mongo_status` ETS table (up/down), probes every 5 s, reaps abandoned heartbeat connections |
 | `geo_mongo_reaper` | Pure: finds the driver monitor's abandoned heartbeat `mc_worker` processes and picks those older than 30 s (ADR-016 quirk 10) |
@@ -209,10 +212,10 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | `geo_nickname` | Pure nickname rules and the reserved list |
 | `geo_session` | Creates a session (reserve the nickname, register the XMPP account, activate, issue the JWT, roll back on failure) and renews one (`renew/3`: credential shape, active profile, admin `checkPassword`, JWT) |
 | `geo_xmpp_admin` | MongooseIM admin GraphQL client (`registerUser`, `removeUser`, `checkPassword`, and for MUC: `setUserAffiliation` MEMBER and NONE, `createInstantRoom`, `changeRoomConfiguration`, `exitRoom`, and the reads `listRooms`, `listRoomAffiliations`, `listRoomUsers` for ADR-022); constant documents, per-call timeout; own `httpc` profile `geo_xmpp_admin` (no keep-alive queue, 8 sessions; started in `geo_service_app`, ADR-021). Never logs bodies |
-| `geo_room_access` | `assign/3` (what `/api/locate` calls): lock, `grant/3`, settle, revoke the previous room(s), requeue failures, release; `grant/3`: makes a user a `member` of a cell room before `/api/locate` answers (fast path 1 call; slow path create, configure, exit, set member); `revoke/3`: sets a cell room's affiliation to NONE (loads the room first when needed; refuses non-cell rooms); no processes; one deadline; logs atom-only `room_access_failed` / `room_revoke_failed` / `membership_tracking_failed` |
+| `geo_room_access` | `assign/3` (what `/api/locate` calls): lock, `grant/3`, settle, revoke the previous room(s), requeue failures, release; `grant/3`: makes a user a `member` of a cell room before `/api/locate` answers (fast path 1 call; slow path create, configure, exit, set member); `revoke/3`: sets a cell room's affiliation to NONE (loads the room first when needed; refuses non-cell rooms by format, `geo_room_name:is_room_jid/2`); no processes; one deadline; logs atom-only `room_access_failed` / `room_revoke_failed` / `membership_tracking_failed` |
 | `geo_membership` | Supervised gen_server owning the user to current-room ETS table and the per-user locate lock (`acquire/2`, `release/1`, `settle/2`, `requeue/2`, `current/1`, `adopt/2`; `init/1` asks `geo_reconcile` for a sweep); pure `settle_entry/2`, `requeue_entry/3`; never logs user or room, `format_status/1` reduces the state to counts |
 | `geo_reconcile` | Supervised gen_server: membership reconciliation on start, after a `geo_membership` restart and when a room is loaded (`request_sweep/0`, `room_loaded/1` casts; `sweep_now/0` ops hook); pure `decide/3`, `backoff_ms/1`; never logs user or room, `format_status/1` reduces the state to counts |
-| `geo_store` | All MongoDB access: rooms (`touch_room/1,2`, `get_room/1`) and profiles (`create_pending_profile/3`, `activate_profile/1`, `delete_profile/1`, `get_profile/1`); places and reports later. Takes cells, never coordinates |
+| `geo_store` | All MongoDB access: rooms (`touch_room/2,3` and `get_room/1` take an opaque room id) and profiles (`create_pending_profile/3`, `activate_profile/1`, `delete_profile/1`, `get_profile/1`); places and reports later. Takes opaque ids, never cells or coordinates |
 
 ### HTTP API (v1)
 
@@ -233,12 +236,11 @@ Errors: `{error: "<code>", message: "<human text>"}` with proper HTTP status.
 
 ```js
 // rooms — one per cell that has ever been active
-{ _id: "g7_gcpvj0e", precision: 7, geohash: "gcpvj0e",
-  center: { type: "Point", coordinates: [lng, lat] },   // cell centre, not a user position
+{ _id: "r_nbb4vyrjjtcyurctiqll4i5p6l", precision: 7,   // opaque name (ADR-023): no geohash, no centre; test-key example, yours depends on ROOM_NAME_SECRET
   placeId: ObjectId | null, slowModeSec: 0,
   createdAt: ISODate, lastActiveAt: ISODate }
-// indexes: center 2dsphere; lastActiveAt TTL (e.g. 7 days idle → removed)
-// Phase 3b writes exactly: _id, precision, geohash, center, createdAt, lastActiveAt. placeId / slowModeSec arrive in
+// indexes: lastActiveAt TTL (e.g. 7 days idle → removed)
+// Phase 3g writes exactly: _id, precision, createdAt, lastActiveAt. placeId / slowModeSec arrive in
 // Phase 5; readers must treat a missing placeId as null and a missing slowModeSec as 0.
 
 // places — seeded points of interest

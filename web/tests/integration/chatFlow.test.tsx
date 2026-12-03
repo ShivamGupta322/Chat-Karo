@@ -50,14 +50,20 @@ const groupchat = (
   room = CELL_ROOM,
 ): Element => groupchatIn(nick, body, extra, id, room);
 
-const CELL_ROOM_B = 'g7_u4pruye@muc.chaterl.localhost';
+const CELL_ROOM_B = 'r_jamvwvbtr7auaq5khghvmatyiy@muc.chaterl.localhost';
 const SPOT_A = { lat: 57.64911, lng: 10.40744 };
 const MUC = 'muc.chaterl.localhost';
 // What the browser must send: the centre of each cell (hard-coded geo_service values), never the raw spot.
 const BODY_A = '{"lat":57.64869689941406,"lng":10.407485961914062}';
 const BODY_B = '{"lat":57.64869689941406,"lng":10.408859252929688}';
 const BODY_C = '{"lat":51.50733947753906,"lng":-0.1284027099609375}';
-const CELL_ROOM_C = 'g7_gcpvj0d@muc.chaterl.localhost';
+// An arbitrary valid opaque room name: the client only checks the shape, not that it matches a cell.
+const CELL_ROOM_C = 'r_onaamr6ecnpwtuts625b2ua4c7@muc.chaterl.localhost';
+const ROOM_OF_CELL: Record<string, string> = {
+  u4pruyd: 'r_nbb4vyrjjtcyurctiqll4i5p6l@' + MUC,
+  u4pruye: CELL_ROOM_B,
+  gcpvj0d: CELL_ROOM_C,
+};
 const CELL_OF_BODY: Record<string, string> = {
   [BODY_A]: 'u4pruyd',
   [BODY_B]: 'u4pruye',
@@ -98,7 +104,7 @@ const reply = (status: number, body: unknown, headers: Record<string, string> = 
 const locateAnswer = (req: Req): HttpResponseLike => {
   const cell = CELL_OF_BODY[req.body];
   if (cell === undefined) return reply(400, { error: 'invalid_location' });
-  return reply(200, { cell, precision: 7, range: 'block', room_jid: `g7_${cell}@${MUC}` });
+  return reply(200, { cell, precision: 7, range: 'block', room_jid: ROOM_OF_CELL[cell] });
 };
 
 function deferred<T>(): { promise: Promise<T>; resolve(v: T): void } {
@@ -1239,7 +1245,7 @@ describe('chat flow', () => {
                 cell: 'u4pruyd',
                 precision: 7,
                 range: 'block',
-                room_jid: 'g7_u4pruyd@muc.evil.example',
+                room_jid: 'r_nbb4vyrjjtcyurctiqll4i5p6l@muc.evil.example',
               }),
           },
         });

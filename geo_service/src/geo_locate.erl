@@ -54,12 +54,12 @@ valid_accuracy(none) -> true;
 valid_accuracy(A) when is_number(A) -> A >= 0 andalso A =< ?MAX_ACCURACY;
 valid_accuracy(_) -> false.
 
--spec response(geo_cell:cell(), geo_cell:range(), MucDomain :: binary()) ->
+-spec response(geo_cell:cell(), geo_cell:range(), RoomJid :: binary()) ->
     [{binary(), binary() | integer()}].
-response(#{precision := Precision, geohash := Hash} = Cell, Range, MucDomain) ->
+response(#{precision := Precision, geohash := Hash}, Range, RoomJid) ->
     [
         {<<"cell">>, Hash},
         {<<"precision">>, Precision},
         {<<"range">>, atom_to_binary(Range)},
-        {<<"room_jid">>, geo_cell:room_jid(Cell, MucDomain)}
+        {<<"room_jid">>, RoomJid}
     ].

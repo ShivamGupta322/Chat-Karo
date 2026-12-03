@@ -176,6 +176,18 @@ bad_config_fails_start_without_leaking_value(_Config) ->
         end,
         Events3
     ),
+    %% The room-name key (ADR-023): missing, or equal to the JWT secret, refuses to start; the
+    %% value is never in the reason.
+    set_session(),
+    application:set_env(geo_service, room_name_secret, ""),
+    {error, Reason4} = application:start(geo_service),
+    true = contains(Reason4, {bad_config, room_name_secret}),
+    set_session(),
+    {ok, Jwt} = application:get_env(geo_service, jwt_secret),
+    application:set_env(geo_service, room_name_secret, Jwt),
+    {error, Reason5} = application:start(geo_service),
+    true = contains(Reason5, {bad_config, room_name_secret}),
+    false = contains(Reason5, Jwt),
     set_session().
 
 %%% logger handler -----------------------------------------------------------------------
@@ -212,6 +224,7 @@ set_session() ->
         fun({K, V}) -> application:set_env(geo_service, K, V) end,
         [
             {jwt_secret, "http-suite-jwt-secret-0123456789-abcdefgh"},
+            {room_name_secret, geo_test_rooms:key_string()},
             {xmpp_domain, "chaterl.localhost"},
             {xmpp_room_owner, "nearby-rooms"},
             {mim_admin_url, "http://127.0.0.1:1/api/graphql"},

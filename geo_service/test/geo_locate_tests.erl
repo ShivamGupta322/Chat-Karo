@@ -236,41 +236,48 @@ cell_for_total_test_() ->
 %%% Response -------------------------------------------------------------------------------
 
 response_test_() ->
+    Jid = <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost">>,
     [
         ?_assertEqual(
             [
                 {<<"cell">>, <<"u4pruyd">>},
                 {<<"precision">>, 7},
                 {<<"range">>, <<"block">>},
-                {<<"room_jid">>, <<"g7_u4pruyd@muc.chaterl.localhost">>}
+                {<<"room_jid">>, Jid}
             ],
-            geo_locate:response(cell(<<"u4pruyd">>), block, ?MUC)
+            geo_locate:response(cell(<<"u4pruyd">>), block, Jid)
         ),
         ?_assertEqual(
-            <<"{\"cell\":\"u4pruyd\",\"precision\":7,\"range\":\"block\",\"room_jid\":\"g7_u4pruyd@muc.chaterl.localhost\"}">>,
-            body_text(cell(<<"u4pruyd">>), block)
+            <<"{\"cell\":\"u4pruyd\",\"precision\":7,\"range\":\"block\",\"room_jid\":\"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost\"}">>,
+            body_text(cell(<<"u4pruyd">>), block, Jid)
         ),
         ?_assertEqual(
-            <<"{\"cell\":\"u4pruy\",\"precision\":6,\"range\":\"neighbourhood\",\"room_jid\":\"g6_u4pruy@muc.chaterl.localhost\"}">>,
-            body_text(cell(<<"u4pruy">>), neighbourhood)
+            <<"{\"cell\":\"u4pruy\",\"precision\":6,\"range\":\"neighbourhood\",\"room_jid\":\"r_onaamr6ecnpwtuts625b2ua4c7@muc.chaterl.localhost\"}">>,
+            body_text(
+                cell(<<"u4pruy">>),
+                neighbourhood,
+                <<"r_onaamr6ecnpwtuts625b2ua4c7@muc.chaterl.localhost">>
+            )
         ),
         ?_assertEqual(
-            <<"{\"cell\":\"u4pru\",\"precision\":5,\"range\":\"area\",\"room_jid\":\"g5_u4pru@muc.chaterl.localhost\"}">>,
-            body_text(cell(<<"u4pru">>), area)
+            <<"{\"cell\":\"u4pru\",\"precision\":5,\"range\":\"area\",\"room_jid\":\"r_45xdkaaa6qptueekayrrugkwqy@muc.chaterl.localhost\"}">>,
+            body_text(
+                cell(<<"u4pru">>), area, <<"r_45xdkaaa6qptueekayrrugkwqy@muc.chaterl.localhost">>
+            )
         )
     ].
 
-body_text(Cell, Range) ->
+body_text(Cell, Range, RoomJid) ->
     iolist_to_binary(
         json:encode_key_value_list(
-            geo_locate:response(Cell, Range, ?MUC), fun json:encode_value/2
+            geo_locate:response(Cell, Range, RoomJid), fun json:encode_value/2
         )
     ).
 
 %%% Drift guard ----------------------------------------------------------------------------
 %% The room id format must match what the web accepts: ROOM_LOCALPART in web/src/xmpp/jid.ts,
-%% the muc.<domain> default in web/src/config.ts. The client no longer builds room JIDs: it checks
-%% the server's room_jid by equality (web/src/api/locate.ts).
+%% the muc.<domain> default in web/src/config.ts. The client does not build room JIDs: it checks
+%% the shape of the server's room_jid (web/src/api/locate.ts, ADR-023).
 
 web_file(Parts) ->
     filename:join([filename:dirname(?FILE), "..", "..", "web", "src" | Parts]).
@@ -284,13 +291,18 @@ drift_guard_test_() ->
             {ok, Re} = re:compile(Source),
             ?debugFmt("drift guard ran: ROOM_LOCALPART /~s/ vs room ids", [Source]),
             Ids = [
-                geo_cell:room_id(#{precision => P, geohash => binary:part(Hash, 0, P)})
+                geo_room_name:room_id(
+                    <<"test-room-name-key-0123456789abcdef">>,
+                    #{precision => P, geohash => binary:part(Hash, 0, P)}
+                )
              || {_, _, Hash} <- ?VECTORS, P <- [5, 6, 7]
             ],
             true = length(Ids) =:= 3 * length(?VECTORS),
             [?_assertMatch({match, _}, re:run(Id, Re)) || Id <- Ids] ++
                 [
-                    ?_assertEqual(match, re:run(<<"g7_u4pruyd">>, Re, [{capture, none}])),
+                    ?_assertEqual(
+                        match, re:run(<<"r_nbb4vyrjjtcyurctiqll4i5p6l">>, Re, [{capture, none}])
+                    ),
                     config_guard()
                 ];
         {error, _} ->

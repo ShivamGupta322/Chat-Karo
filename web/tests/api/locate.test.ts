@@ -12,11 +12,13 @@ const MUC = 'muc.chaterl.localhost';
 // The shortest round-trip form of the double; the lint rule wants 17 significant digits.
 // eslint-disable-next-line no-loss-of-precision
 const POINT = { lat: 57.64869689941406, lng: 10.407485961914062 };
+// Opaque room names (ADR-023): r_ + 26 base32 characters.
+const NAME = 'r_nbb4vyrjjtcyurctiqll4i5p6l';
 const GOOD = {
   cell: 'u4pruyd',
   precision: 7,
   range: 'block',
-  room_jid: `g7_u4pruyd@${MUC}`,
+  room_jid: `${NAME}@${MUC}`,
 };
 
 const respond = (
@@ -86,7 +88,7 @@ describe('createLocateApi request', () => {
     );
     expect(r).toEqual({
       ok: true,
-      value: { cell: 'u4pruyd', precision: 7, range: 'block', roomJid: `g7_u4pruyd@${MUC}` },
+      value: { cell: 'u4pruyd', precision: 7, range: 'block', roomJid: `r_nbb4vyrjjtcyurctiqll4i5p6l@${MUC}` },
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.path).toBe('/locate');
@@ -115,10 +117,22 @@ describe('createLocateApi validation', () => {
   it.each([
     [
       'neighbourhood',
-      { cell: 'u4pruy', precision: 6, range: 'neighbourhood', room_jid: `g6_u4pruy@${MUC}` },
+      { cell: 'u4pruy', precision: 6, range: 'neighbourhood', room_jid: `r_onaamr6ecnpwtuts625b2ua4c7@${MUC}` },
     ],
-    ['area', { cell: 'u4pru', precision: 5, range: 'area', room_jid: `g5_u4pru@${MUC}` }],
+    ['area', { cell: 'u4pru', precision: 5, range: 'area', room_jid: `r_45xdkaaa6qptueekayrrugkwqy@${MUC}` }],
   ])('accepts a valid %s answer', async (_n, body) => {
+    expect((await run(respond(200, body))).ok).toBe(true);
+  });
+
+  it.each([
+    ['block', { ...GOOD, room_jid: `r_jamvwvbtr7auaq5khghvmatyiy@${MUC}` }],
+    [
+      'neighbourhood',
+      { cell: 'u4pruy', precision: 6, range: 'neighbourhood', room_jid: GOOD.room_jid },
+    ],
+    ['area', { cell: 'u4pru', precision: 5, range: 'area', room_jid: GOOD.room_jid }],
+  ])('accepts any valid opaque name for any cell (%s)', async (_n, body) => {
+    // The client cannot tell which cell a name belongs to (ADR-023); the server is the authority.
     expect((await run(respond(200, body))).ok).toBe(true);
   });
 
@@ -138,17 +152,30 @@ describe('createLocateApi validation', () => {
     ['precision 7.5', { precision: 7.5 }],
     ['US spelling', { range: 'neighborhood' }],
     ['area with precision 7', { range: 'area' }],
-    ['a cell with a', { cell: 'u4pruya', room_jid: `g7_u4pruya@${MUC}` }],
-    ['a cell with i', { cell: 'u4pruyi', room_jid: `g7_u4pruyi@${MUC}` }],
-    ['a cell with l', { cell: 'u4pruyl', room_jid: `g7_u4pruyl@${MUC}` }],
-    ['a cell with o', { cell: 'u4pruyo', room_jid: `g7_u4pruyo@${MUC}` }],
-    ['an uppercase cell', { cell: 'U4pruyd', room_jid: `g7_U4pruyd@${MUC}` }],
-    ['a cell of the wrong length', { cell: 'u4pruy', room_jid: `g7_u4pruy@${MUC}` }],
-    ['a foreign domain', { room_jid: 'g7_u4pruyd@muc.evil.example' }],
-    ['a resource', { room_jid: `g7_u4pruyd@${MUC}/nick` }],
-    ['a g6_ prefix for precision 7', { room_jid: `g6_u4pruyd@${MUC}` }],
-    ['a different cell', { room_jid: `g7_u4pruye@${MUC}` }],
-    ['a look-alike domain', { room_jid: 'g7_u4pruyd@mucXchaterl.localhost' }],
+    ['a cell with a', { cell: 'u4pruya' }],
+    ['a cell with i', { cell: 'u4pruyi' }],
+    ['a cell with l', { cell: 'u4pruyl' }],
+    ['a cell with o', { cell: 'u4pruyo' }],
+    ['an uppercase cell', { cell: 'U4pruyd' }],
+    ['a cell of the wrong length', { cell: 'u4pruy' }],
+    ['the old g7_ format', { room_jid: `g7_u4pruyd@${MUC}` }],
+    ['the old format with the domain upper-cased', { room_jid: 'g7_u4pruyd@MUC' }],
+    ['a name one character short', { room_jid: `r_nbb4vyrjjtcyurctiqll4i5p6@${MUC}` }],
+    ['a name one character long', { room_jid: `r_nbb4vyrjjtcyurctiqll4i5p6lm@${MUC}` }],
+    ['an uppercase name', { room_jid: `r_NBB4VYRJJTCYURCTIQLL4I5P6L@${MUC}` }],
+    ['a name with a 0', { room_jid: `r_0bb4vyrjjtcyurctiqll4i5p6l@${MUC}` }],
+    ['a name with a 1', { room_jid: `r_1bb4vyrjjtcyurctiqll4i5p6l@${MUC}` }],
+    ['a name with an 8', { room_jid: `r_8bb4vyrjjtcyurctiqll4i5p6l@${MUC}` }],
+    ['a name with a 9', { room_jid: `r_9bb4vyrjjtcyurctiqll4i5p6l@${MUC}` }],
+    ['a name with a dash', { room_jid: `r_-bb4vyrjjtcyurctiqll4i5p6l@${MUC}` }],
+    ['a foreign domain', { room_jid: `${NAME}@muc.evil.example` }],
+    ['a resource', { room_jid: `${NAME}@${MUC}/nick` }],
+    ['a look-alike domain', { room_jid: `${NAME}@mucXchaterl.localhost` }],
+    ['a second @', { room_jid: `${NAME}@${MUC}@${MUC}` }],
+    ['a missing @', { room_jid: NAME }],
+    ['an empty local part', { room_jid: `@${MUC}` }],
+    ['a non-string room_jid', { room_jid: 42 }],
+    ['a null room_jid', { room_jid: null }],
   ])('rejects %s', async (_n, patch) => {
     expect(await run(respond(200, { ...GOOD, ...patch }))).toEqual(BAD);
   });

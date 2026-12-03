@@ -1,7 +1,14 @@
 %% Logger primary filter that replaces known secrets (the MongoDB password, the MongooseIM admin
-%% password, the JWT secret) with [REDACTED], plus two patterns for secrets that are minted at
-%% run time and so cannot be listed up front: XMPP passwords ("xp1_" + 32 characters) and
-%% JWT-shaped strings.
+%% password, the JWT secret, the room-name key) with [REDACTED], plus three patterns for
+%% secrets or identifiers minted at run time that cannot be listed up front: XMPP passwords ("xp1_" + 32 characters),
+%% JWT-shaped strings and opaque room names ("r_" + 26 base32 characters).
+%%
+%% Room names get their own mask, [REDACTED:room], not the plain one. The filter runs before every
+%% handler (the CT capture handler included), so with a shared mask a log scan for a room name
+%% would pass by construction. With the distinct mask the CT suites scan for "REDACTED:room" and
+%% fail if any code path logs a name. The leading \b does not match a name glued to a preceding
+%% word character (for example "x_r_..."); that is acceptable because names are never
+%% concatenated into other identifiers.
 %%
 %% Coordinates (ADR-018) get a backstop too: a map value under a key named lat, lng, lon,
 %% latitude, longitude or accuracy (binary any case, or atom) is masked, and so are the values of
@@ -29,12 +36,16 @@
 
 -define(FILTER_ID, geo_redact).
 -define(MASK, <<"[REDACTED]">>).
+-define(ROOM_MASK, <<"[REDACTED:room]">>).
 -define(FAILED, <<"[REDACTED: log redaction failed, event dropped]">>).
 -define(COORD_KEYS, "lat|lng|lon|latitude|longitude|accuracy").
-%% {Regex, Replacement}. The first two replace the whole match; the coordinate patterns keep the
+%% {Regex, Replacement}. The first three replace the whole match; the coordinate patterns keep the
 %% key (group 1) and mask the value.
 -define(PATTERNS, [
     {"xp1_[A-Za-z0-9_-]{32}", ?MASK},
+    %% opaque cell room names (ADR-023): backstop if a name ever reaches a log line, with its
+    %% own mask so a log scan can tell a leak from any other secret
+    {"\\br_[a-z2-7]{26}\\b", ?ROOM_MASK},
     {"eyJ[A-Za-z0-9_-]{5,}\\.eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{20,}", ?MASK},
     %% raw JSON bytes: "lat" : 57.6   or   "lat": "57.6"
     {"(?i)(\"(?:" ?COORD_KEYS ")\"\\s*:\\s*)(\"[^\"]*\"|[^,}\\]\\s]*)", <<"\\1[REDACTED]">>},

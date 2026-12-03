@@ -214,7 +214,7 @@ do_list(#{cfg := Cfg} = State) ->
 
 -spec listed([binary()], state()) -> state().
 listed(Rooms, #{cfg := #{muc_domain := MucDomain}, sweeping := Sweeping} = State) ->
-    Cells = [R || R <- Rooms, is_cell_room(R, MucDomain)],
+    Cells = [R || R <- Rooms, geo_room_name:is_room_jid(R, MucDomain)],
     Fresh =
         case Sweeping of
             true -> State;
@@ -278,7 +278,7 @@ do_work(#{current := none, queue := Queue} = State) ->
 
 -spec start_room(binary(), state()) -> state().
 start_room(Room, #{cfg := #{admin := Admin, muc_domain := MucDomain}} = State) ->
-    case is_cell_room(Room, MucDomain) of
+    case geo_room_name:is_room_jid(Room, MucDomain) of
         false ->
             ensure_work(0, State);
         true ->
@@ -438,7 +438,7 @@ enqueue_all(Rooms, #{cfg := #{muc_domain := MucDomain}} = State) ->
     {Added, Dropped} = lists:foldl(
         fun(Room, {S, Drop}) ->
             #{queued := Queued, qlen := Len, queue := Queue} = S,
-            case is_cell_room(Room, MucDomain) andalso not maps:is_key(Room, Queued) of
+            case geo_room_name:is_room_jid(Room, MucDomain) andalso not maps:is_key(Room, Queued) of
                 false ->
                     {S, Drop};
                 true when Len >= ?MAX_QUEUE ->
@@ -557,21 +557,6 @@ with_timeout(Deadline) ->
 -spec owner_bare(cfg()) -> binary().
 owner_bare(#{room_owner := Owner, xmpp_domain := Domain}) ->
     <<Owner/binary, "@", Domain/binary>>.
-
-%% Only rooms of the MUC domain whose local part is a cell room id (never the lobby).
--spec is_cell_room(term(), binary()) -> boolean().
-is_cell_room(RoomJid, MucDomain) when is_binary(RoomJid) ->
-    case binary:split(RoomJid, <<"@">>) of
-        [Local, MucDomain] ->
-            case geo_cell:parse_room_id(Local) of
-                {ok, _Cell} -> true;
-                {error, _} -> false
-            end;
-        _ ->
-            false
-    end;
-is_cell_room(_, _) ->
-    false.
 
 %% u + 32 lowercase hex @ the XMPP domain, and never the room owner.
 -spec is_pseudonym(binary(), cfg()) -> boolean().

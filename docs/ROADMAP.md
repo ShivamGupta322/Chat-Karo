@@ -52,7 +52,7 @@ Carry-forward for the next slices (from the 2a/2a+ reviews):
 - **2c (RESOLVED in 2c-1):** once the dev room form is gone, make the chat card fill the remaining height (`flex-1 min-h-0`), so the
   desktop page stops scrolling vertically.
 
-## Phase 3 — geo_service
+## Phase 3 — geo_service ✅ (2026-12-04)
 - [x] rebar3 app, supervision tree, sys.config, Dockerfile (slice 3a, ADR-015)
 - [x] `geohash` module with EUnit + PropEr tests (encode/decode round-trip, neighbours) (slice 3a)
 - [x] Cowboy: `/api/health`, `/api/session`, `/api/locate` (3a `/api/health`; 3c `/api/session`; 3d `/api/locate`, ADR-018, verified live 2026-11-21)
@@ -67,13 +67,13 @@ Carry-forward for the next slices (from the 2a/2a+ reviews):
       (ADR-021, verified live 2026-11-25; none existed in dev, manual cleanup SQL in ADR-021)
 - [x] Slice 3f-3: membership reconciliation on start, on load and after a `geo_membership` restart (MongooseIM `listRooms` ×
       `listRoomAffiliations`, present members adopted, absent revoked; ADR-022, verified live 2026-12-02)
-- [ ] Slice 3g: opaque room names (keyed hash of the cell) to close the ADR-020 residuals: stored room names listed
-      by disco after a MongooseIM restart, occupant counts via room disco#info, the room-existence oracle
+- [x] Slice 3g: opaque room names (`r_` + base32 HMAC-SHA256 of the cell under `ROOM_NAME_SECRET`; Mongo rooms hold
+      the opaque id only) closing the ADR-020 deterministic-name residuals (ADR-023, verified live 2026-12-04)
 - [x] Slice 3e-1: `POST /api/session/renew` (server, ADR-019, verified live 2026-11-21)
 - [x] Slice 3e-2: client identity (Welcome, device credential, token manager; verified live 2026-11-21)
 - [x] Client switches to `/api/locate` for room assignment (3e-3: only the cell centre is sent, server-assigned rooms, ADR-019, verified live 2026-11-22)
-- **Demo:** rooms assigned by the server, recorded in MongoDB. Verified live 2026-11-22 (ADR-019 "Live evidence (3e-3)");
-  the phase closes once slice 3g (opaque room names) lands.
+- **Demo:** rooms assigned by the server, recorded in MongoDB under opaque names. Verified live 2026-11-22 (ADR-019
+  "Live evidence (3e-3)") and 2026-12-04 (ADR-023 "Live evidence (3g)"). **Phase 3 closed 2026-12-04.**
 
 Carry-forward from 3e-3:
 - Hidden-tab reconnects leave stream-management nick ghosts (`name-2`) until the old session times out. Resume the
@@ -115,8 +115,23 @@ Carry-forward from 3f-3 (ADR-022):
 - `geo_reconcile`: treat deadline exhaustion after a late lock grant as `busy`, not `unavailable` (no false `reconcile_deferred`,
   no queue backoff); no double `rooms` count on re-list; tag timer messages with their ref; don't reset `attempt` in `listed/2`
   while a room backoff is armed; define `sweep_now` mid-sweep semantics; tidy `geo_auth` duplicate comment.
-- Scale: `listRooms` costs N+1 SQL on MongooseIM and drops rooms that don't answer within 100 ms; revisit before Phase 6 or with 3g.
+- Scale: `listRooms` costs N+1 SQL on MongooseIM and drops rooms that don't answer within 100 ms; revisit before Phase 6.
 - Phase 4: feed membership expiry into the reconcile queue (ADR-022 D8); keep idle `deleteRoom` consistent with the tracker.
+
+Carry-forward from 3g (ADR-023):
+- Spoofing: anyone with a token can claim any location via `/api/locate` and learn that cell's room name; 3g hides cells
+  from XMPP observers only (never claim "cells are hidden from users"). Phase 4 `geo_rate` + impossible-jump check; Phase 6.
+- Past-visitor monitoring: a former occupant knows the room name and can watch its occupant count / existence via room
+  disco#info (answered to anyone). Revisit with Phase 4 room lifecycle (or epoch-rotating names, rejected for now, P1-B).
+- IQ restore bypasses the reconciler (pre-existing): after a MongooseIM restart service disco#items lists stored room names
+  and any user can load them by IQ; such rooms are never reconfigured/reconciled and stale memberships revive until the next
+  sweep. Phase 4: periodic sweep or reconcile-on-fast-path; Phase 6: restrict or rate-limit service disco.
+- Key rotation renames every room (MAM of old names lost, orphans until the Phase 4 purge / idle deletion): rotate
+  `ROOM_NAME_SECRET` only on a leak. Phase 4/5 recompute names from cells (neighbours via `_id $in`).
+- MongooseIM logs the probe string at warning on a denied creation; covered by the Phase 6 `loglevel` item.
+- Small items: compose `${JWT_SECRET:?…}` / `${ROOM_NAME_SECRET:?…}` guards so compose fails fast; compute
+  `printed(events_since(Config))` once in `geo_locate_SUITE` `crash_in_room_access`.
+- CLAUDE.md still mentions a `rooms.center` 2dsphere index (removed by ADR-023); the owner updates it.
 
 ## Phase 4 — Room lifecycle & movement
 - [ ] `geo_room` process per active cell with idle shutdown under `geo_room_sup`

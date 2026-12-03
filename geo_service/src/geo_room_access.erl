@@ -91,7 +91,7 @@ revoke_each(#{muc_domain := MucDomain} = Ctx, [Room | Rest] = Rooms, UserJid, Fa
         ok ->
             revoke_each(Ctx, Rest, UserJid, Failed);
         {error, _} ->
-            case is_cell_room(Room, MucDomain) of
+            case geo_room_name:is_room_jid(Room, MucDomain) of
                 true -> revoke_each(Ctx, Rest, UserJid, [Room | Failed]);
                 false -> revoke_each(Ctx, Rest, UserJid, Failed)
             end
@@ -148,10 +148,11 @@ load_room(Ctx, RoomJid, Event) ->
         ok
     end.
 
-%% Revoke the user's membership of RoomJid. Only cell rooms of the MUC domain are ever touched.
+%% Revoke the user's membership of RoomJid. Only cell rooms of the MUC domain are ever touched:
+%% the guard is a format check (geo_room_name:is_room_jid/2, ADR-023), never lobby or foreign rooms.
 -spec revoke(ctx(), RoomJid :: binary(), UserJid :: binary()) -> ok | {error, unavailable | failed}.
 revoke(#{muc_domain := MucDomain} = Ctx, RoomJid, UserJid) ->
-    case is_cell_room(RoomJid, MucDomain) of
+    case geo_room_name:is_room_jid(RoomJid, MucDomain) of
         false -> revoke_failure(guard, not_a_cell_room);
         true -> revoke_loaded(Ctx, RoomJid, UserJid)
     end.
@@ -181,18 +182,6 @@ set_none_again(Ctx, RoomJid, UserJid) ->
     ok | {error, term()}.
 set_none(Ctx, Step, RoomJid, UserJid) ->
     step(Ctx, Step, fun(A, T) -> geo_xmpp_admin:set_none(A, RoomJid, UserJid, T) end).
-
--spec is_cell_room(binary(), binary()) -> boolean().
-is_cell_room(RoomJid, MucDomain) ->
-    case binary:split(RoomJid, <<"@">>) of
-        [Local, MucDomain] ->
-            case geo_cell:parse_room_id(Local) of
-                {ok, _Cell} -> true;
-                {error, _} -> false
-            end;
-        _ ->
-            false
-    end.
 
 %% The owner account is registered lazily, the first time MongooseIM says it does not exist.
 -spec create_room(ctx(), binary(), event()) -> ok | {error, unavailable | failed}.

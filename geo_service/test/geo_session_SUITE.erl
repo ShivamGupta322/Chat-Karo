@@ -644,6 +644,7 @@ start_app(Hosts, FakePort) ->
             {mongo_tls_ca_file, ""},
             {mongo_pool_size, ""},
             {jwt_secret, ?JWT_SECRET},
+            {room_name_secret, geo_test_rooms:key_string()},
             {xmpp_domain, ?DOMAIN},
             {xmpp_room_owner, "nearby-rooms"},
             {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},

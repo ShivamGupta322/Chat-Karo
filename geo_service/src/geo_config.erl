@@ -16,6 +16,7 @@
 -export([
     session/0,
     parse_jwt_secret/1,
+    parse_room_name_secret/1,
     parse_xmpp_domain/1,
     parse_room_owner/1,
     muc_domain/1,
@@ -61,13 +62,15 @@
     | mim_admin_url
     | mim_admin_user
     | mim_admin_password
-    | xmpp_room_owner.
+    | xmpp_room_owner
+    | room_name_secret.
 -type reconcile_cfg() :: #{start_delay_ms := 0..3600000}.
 -type session_cfg() :: #{
     jwt_secret := binary(),
     xmpp_domain := binary(),
     muc_domain := binary(),
     room_owner := binary(),
+    room_name_key := binary(),
     admin := geo_xmpp_admin:admin()
 }.
 
@@ -323,7 +326,8 @@ parse_pool_size(Value) ->
 %%% Session (JWT + MongooseIM admin API) ------------------------------------------------
 
 %% Validation order: jwt_secret, xmpp_domain, mim_admin_url, mim_admin_user, mim_admin_password,
-%% xmpp_room_owner. Errors name the key only, never the value (these are secrets).
+%% xmpp_room_owner, room_name_secret (which must differ from jwt_secret, ADR-023). Errors name
+%% the key only, never the value (these are secrets).
 -spec session() -> {ok, session_cfg()} | {error, {bad_config, session_key()}}.
 session() ->
     Get = fun(Key) -> application:get_env(geo_service, Key, undefined) end,
@@ -335,12 +339,15 @@ session() ->
         {ok, Password} ?= bad(mim_admin_password, parse_admin_password(Get(mim_admin_password))),
         true ?= byte_size(Domain) =< 249 orelse {error, {bad_config, xmpp_domain}},
         {ok, Owner} ?= bad(xmpp_room_owner, parse_room_owner(Get(xmpp_room_owner))),
+        {ok, RoomKey} ?= bad(room_name_secret, parse_room_name_secret(Get(room_name_secret))),
+        true ?= RoomKey =/= Secret orelse {error, {bad_config, room_name_secret}},
         Basic = base64:encode(<<User/binary, ":", Password/binary>>),
         {ok, #{
             jwt_secret => Secret,
             xmpp_domain => Domain,
             muc_domain => muc_domain(Domain),
             room_owner => Owner,
+            room_name_key => RoomKey,
             admin => #{
                 url => Url,
                 authorization => <<"Basic ", Basic/binary>>,
@@ -380,6 +387,10 @@ parse_jwt_secret(Value) ->
         _ ->
             error
     end.
+
+%% The room-name HMAC key (ADR-023): same rules as the JWT secret. The key is raw bytes.
+-spec parse_room_name_secret(term()) -> {ok, binary()} | error.
+parse_room_name_secret(Value) -> parse_jwt_secret(Value).
 
 %% Lowercase only: MongooseIM returns lowercased JIDs, so an uppercase domain would make every
 %% registration's JID check fail (ADR-017).

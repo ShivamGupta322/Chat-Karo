@@ -46,7 +46,7 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 Prerequisites: Docker Desktop, Node 20+, Git Bash (on Windows).
 
 ```bash
-cp .env.example .env          # then replace every "change-me" with a random value; JWT_SECRET: openssl rand -hex 32
+cp .env.example .env          # then replace every "change-me" with a random value; JWT_SECRET and ROOM_NAME_SECRET (two different values): openssl rand -hex 32
 docker compose up -d          # MongooseIM, PostgreSQL, MongoDB, geo_service — wait until `docker compose ps` shows 4 healthy
 curl http://127.0.0.1:8080/api/health    # geo_service liveness (first start builds the image): {"status":"ok"}
 curl http://127.0.0.1:8080/api/ready     # readiness, 200 once Mongo answers: {"status":"ready","mongo":"up"}
@@ -74,7 +74,8 @@ Put the body in a file (`body.json`: `{"lat":57.6491137,"lng":10.4074419}`; opti
 
 ```bash
 curl.exe -X POST http://127.0.0.1:8080/api/locate -H "authorization: Bearer <token>" -H "content-type: application/json" --data-binary @body.json
-# 200 {"cell":"u4pruyd","precision":7,"range":"block","room_jid":"g7_u4pruyd@muc.chaterl.localhost"}
+# 200 {"cell":"u4pruyd","precision":7,"range":"block","room_jid":"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost"}
+# (test-key example; your name depends on ROOM_NAME_SECRET)
 ```
 
 Errors: `401` (missing or invalid token, with `www-authenticate`), `400 invalid_json / invalid_request / invalid_location`,
@@ -144,7 +145,7 @@ MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl --eval '
    in an empty chat for `Area u4pruye`, with its own history.
 7. Choose "Test spot A" again in Bob's window: the first room's recent history comes back from the archive.
    "Use my real location" returns to the device location.
-8. See the room geo_service made: `MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl --eval 'db.rooms.find({_id:"g7_u4pruyd"}).toArray()'`
+8. See the room geo_service made: `MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl --eval 'db.rooms.find({precision:7}).toArray()'`
 
 The test-location panel only exists in the dev server, not in a production build.
 

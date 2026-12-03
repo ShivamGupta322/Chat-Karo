@@ -5,10 +5,10 @@
 %% logger handler callback
 -export([log/2]).
 
--define(R1, <<"g7_u4pruyd@muc.chaterl.localhost">>).
--define(R2, <<"g7_u4pruyf@muc.chaterl.localhost">>).
+-define(R1, <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost">>).
+-define(R2, <<"r_jamvwvbtr7auaq5khghvmatyiy@muc.chaterl.localhost">>).
 -define(LOBBY, <<"lobby@muc.chaterl.localhost">>).
--define(FOREIGN, <<"g7_u4pruyd@muc.evil.example">>).
+-define(FOREIGN, <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.evil.example">>).
 -define(OWNER, <<"nearby-rooms@chaterl.localhost">>).
 -define(U1, <<"u0123456789abcdef0123456789abcdef@chaterl.localhost">>).
 -define(U2, <<"u1123456789abcdef0123456789abcdef@chaterl.localhost">>).
@@ -185,7 +185,12 @@ non_cell_rooms_make_no_calls() ->
         geo_xmpp_admin,
         list_rooms,
         4,
-        {ok, [?LOBBY, ?FOREIGN, <<"g9_u4pruyd@muc.chaterl.localhost">>]}
+        {ok, [
+            ?LOBBY,
+            ?FOREIGN,
+            <<"g9_u4pruyd@muc.chaterl.localhost">>,
+            <<"g7_u4pruyd@muc.chaterl.localhost">>
+        ]}
     ),
     ?assertMatch({ok, #{rooms := 0, members := 0}}, geo_reconcile:sweep_now()),
     %% also when pushed by the on-load hook
@@ -608,7 +613,7 @@ is_reconcile(_) ->
 
 assert_clean(Text) ->
     ?assertEqual(nomatch, string:find(Text, "chaterl.localhost")),
-    ?assertEqual(nomatch, string:find(Text, "g7_")),
+    ?assertEqual(nomatch, re:run(Text, "r_[a-z2-7]{26}", [{capture, none}])),
     ?assertEqual(nomatch, string:find(Text, "u0123456789")).
 
 printed(Term) ->
@@ -637,8 +642,8 @@ wait_until(Fun, N) ->
             wait_until(Fun, N - 1)
     end.
 
-%% A valid, distinct cell room (geohash precision 7) for N.
+%% A valid, distinct opaque cell room for N.
 cell_room(N) ->
-    Alphabet = <<"0123456789bcdefghjkmnpqrstuvwxyz">>,
-    Hash = <<<<(binary:at(Alphabet, (N bsr (5 * I)) band 31))>> || I <- lists:seq(6, 0, -1)>>,
-    <<"g7_", Hash/binary, "@muc.chaterl.localhost">>.
+    Alphabet = <<"abcdefghijklmnopqrstuvwxyz234567">>,
+    Chars = <<<<(binary:at(Alphabet, (N bsr (5 * I)) band 31))>> || I <- lists:seq(25, 0, -1)>>,
+    <<"r_", Chars/binary, "@muc.chaterl.localhost">>.

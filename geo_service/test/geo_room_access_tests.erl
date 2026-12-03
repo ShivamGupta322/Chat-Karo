@@ -5,9 +5,9 @@
 %% logger handler callback
 -export([log/2]).
 
--define(ROOM, <<"g7_u4pruyd@muc.chaterl.localhost">>).
--define(ROOM_B, <<"g7_u4pruyg@muc.chaterl.localhost">>).
--define(OLD, <<"g7_u4pruyf@muc.chaterl.localhost">>).
+-define(ROOM, <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost">>).
+-define(ROOM_B, <<"r_onaamr6ecnpwtuts625b2ua4c7@muc.chaterl.localhost">>).
+-define(OLD, <<"r_jamvwvbtr7auaq5khghvmatyiy@muc.chaterl.localhost">>).
 -define(USER, <<"u0123456789abcdef0123456789abcdef@chaterl.localhost">>).
 -define(OWNER_JID, <<"nearby-rooms@chaterl.localhost/geo_service">>).
 -define(HANDLER, geo_room_access_test_capture).
@@ -370,8 +370,10 @@ revoke_guard_non_cell_room() ->
     tstub(#{}),
     Lobby = <<"lobby@muc.chaterl.localhost">>,
     NotACell = <<"g9_u4pruyd@muc.chaterl.localhost">>,
+    OldFormat = <<"g7_u4pruyd@muc.chaterl.localhost">>,
     ?assertEqual({error, failed}, geo_room_access:revoke(ctx(), Lobby, ?USER)),
     ?assertEqual({error, failed}, geo_room_access:revoke(ctx(), NotACell, ?USER)),
+    ?assertEqual({error, failed}, geo_room_access:revoke(ctx(), OldFormat, ?USER)),
     ?assertEqual([], trace()),
     ?assertEqual(
         [#{event => room_revoke_failed, step => guard, reason => not_a_cell_room}],
@@ -380,7 +382,7 @@ revoke_guard_non_cell_room() ->
 
 revoke_guard_foreign_domain() ->
     tstub(#{}),
-    Foreign = <<"g7_u4pruyd@muc.evil.example">>,
+    Foreign = <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.evil.example">>,
     ?assertEqual({error, failed}, geo_room_access:revoke(ctx(), Foreign, ?USER)),
     ?assertEqual([], trace()),
     ?assertMatch([#{step := guard, reason := not_a_cell_room}], revokes()).

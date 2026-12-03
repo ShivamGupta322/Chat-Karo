@@ -6,7 +6,7 @@ const MUC_USER = 'http://jabber.org/protocol/muc#user';
 const STANZAS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
 
 export const ROOM = 'lobby@muc.chaterl.localhost';
-export const CELL_ROOM = 'g7_u4pruyd@muc.chaterl.localhost';
+export const CELL_ROOM = 'r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost';
 
 export function presence(
   nick: string,

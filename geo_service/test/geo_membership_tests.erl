@@ -7,9 +7,9 @@
 
 -define(U1, <<"u0123456789abcdef0123456789abcdef@chaterl.localhost">>).
 -define(U2, <<"u1123456789abcdef0123456789abcdef@chaterl.localhost">>).
--define(A, <<"g7_u4pruyd@muc.chaterl.localhost">>).
--define(B, <<"g7_u4pruyf@muc.chaterl.localhost">>).
--define(C, <<"g7_u4pruyg@muc.chaterl.localhost">>).
+-define(A, <<"r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost">>).
+-define(B, <<"r_jamvwvbtr7auaq5khghvmatyiy@muc.chaterl.localhost">>).
+-define(C, <<"r_onaamr6ecnpwtuts625b2ua4c7@muc.chaterl.localhost">>).
 -define(HANDLER, geo_membership_test_capture).
 -define(TABLE, geo_membership_test_log).
 
@@ -253,7 +253,7 @@ format_status_has_no_user_or_room() ->
     Status = sys:get_status(geo_membership),
     Text = printed(Status),
     ?assertEqual(nomatch, string:find(Text, "chaterl.localhost")),
-    ?assertEqual(nomatch, string:find(Text, "g7_")),
+    ?assertEqual(nomatch, re:run(Text, "r_[a-z2-7]{26}", [{capture, none}])),
     ?assertEqual(nomatch, string:find(Text, "u0123456789")),
     %% terminate-style status: the message and the reason are redacted too
     Redacted = geo_membership:format_status(#{
@@ -264,7 +264,7 @@ format_status_has_no_user_or_room() ->
     }),
     RText = printed(Redacted),
     ?assertEqual(nomatch, string:find(RText, "chaterl.localhost")),
-    ?assertEqual(nomatch, string:find(RText, "g7_")),
+    ?assertEqual(nomatch, re:run(RText, "r_[a-z2-7]{26}", [{capture, none}])),
     ?assertMatch(#{state := #{locks := 1, rows := 1}, log := []}, Redacted),
     done(Holder).
 
@@ -282,7 +282,7 @@ crash_reports_hold_no_user_or_room() ->
     timer:sleep(100),
     Text = printed(events()),
     ?assertEqual(nomatch, string:find(Text, "chaterl.localhost")),
-    ?assertEqual(nomatch, string:find(Text, "g7_")),
+    ?assertEqual(nomatch, re:run(Text, "r_[a-z2-7]{26}", [{capture, none}])),
     ?assertEqual(nomatch, string:find(Text, "u0123456789")),
     %% the crash was logged (proves the scan looked at something)
     ?assertNotEqual(nomatch, string:find(Text, "membership_failed")).
@@ -300,7 +300,9 @@ owner_not_running_test() ->
 %%% Helpers --------------------------------------------------------------------------------
 
 room(N) ->
-    iolist_to_binary(["g7_room", integer_to_list(N), "@muc.chaterl.localhost"]).
+    Digits = [$a + (C - $0) || C <- integer_to_list(N)],
+    Chars = lists:duplicate(26 - length(Digits), $a) ++ Digits,
+    iolist_to_binary(["r_", Chars, "@muc.chaterl.localhost"]).
 
 deadline(Ms) -> erlang:monotonic_time(millisecond) + Ms.
 

@@ -6,8 +6,8 @@ import { ACCESS_FAILURES, useAccessRecovery } from '../../src/state/useAccessRec
 import type { JoinFailure, XmppClient } from '../../src/xmpp/types';
 
 const MUC = 'muc.chaterl.localhost';
-const R1 = `g7_u4pruyd@${MUC}`;
-const R2 = `g7_u4pruye@${MUC}`;
+const R1 = `r_nbb4vyrjjtcyurctiqll4i5p6l@${MUC}`;
+const R2 = `r_jamvwvbtr7auaq5khghvmatyiy@${MUC}`;
 
 type Outcome = 'assigned' | 'failed' | 'superseded';
 

@@ -20,7 +20,7 @@ describe('jid helpers', () => {
 describe('isValidRoomJid', () => {
   it('accepts valid rooms', () => {
     expect(isValidRoomJid(`lobby@${MUC}`, MUC)).toBe(true);
-    expect(isValidRoomJid(`g7_gcpvj0e@${MUC}`, MUC)).toBe(true);
+    expect(isValidRoomJid(`r_nbb4vyrjjtcyurctiqll4i5p6l@${MUC}`, MUC)).toBe(true);
   });
   it.each([`Room@${MUC}`, 'room@muc.other', `room@${MUC}/x`, '', `ro om@${MUC}`])(
     'rejects %j',

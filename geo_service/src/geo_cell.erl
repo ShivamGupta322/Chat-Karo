@@ -1,4 +1,5 @@
-%% Pure cell model (ADR-001): range level -> geohash precision, cell ids and JIDs.
+%% Pure cell model (ADR-001): range level -> geohash precision and cells. Room names are
+%% geo_room_name's job (ADR-023); a cell is never turned into a stored location.
 %% No logging, no processes. Errors are atoms only and never echo the input, because the
 %% inputs of from_point/3 are raw coordinates.
 -module(geo_cell).
@@ -7,19 +8,13 @@
     precision/1,
     parse_range/1,
     from_point/3,
-    parse_cell/2,
-    room_id/1,
-    parse_room_id/1,
-    room_jid/2,
-    centre_geojson/1
+    parse_cell/2
 ]).
--export_type([range/0, precision/0, cell/0, geojson_point/0]).
+-export_type([range/0, precision/0, cell/0]).
 
 -type range() :: block | neighbourhood | area.
 -type precision() :: 5 | 6 | 7.
 -type cell() :: #{precision := precision(), geohash := geohash:geohash()}.
-%% #{<<"type">> => <<"Point">>, <<"coordinates">> => [Lng, Lat]}
--type geojson_point() :: #{binary() => binary() | [float()]}.
 
 -spec precision(range()) -> precision().
 precision(block) -> 7;
@@ -55,26 +50,3 @@ parse_cell(Precision, Hash) when
     end;
 parse_cell(_, _) ->
     {error, invalid_cell}.
-
--spec room_id(cell()) -> binary().
-room_id(#{precision := Precision, geohash := Hash}) ->
-    <<"g", (integer_to_binary(Precision))/binary, "_", Hash/binary>>.
-
--spec parse_room_id(term()) -> {ok, cell()} | {error, invalid_room_id}.
-parse_room_id(<<"g", P, "_", Hash/binary>>) when P >= $5, P =< $7 ->
-    case parse_cell(P - $0, Hash) of
-        {ok, _} = Ok -> Ok;
-        {error, invalid_cell} -> {error, invalid_room_id}
-    end;
-parse_room_id(_) ->
-    {error, invalid_room_id}.
-
--spec room_jid(cell(), MucDomain :: binary()) -> binary().
-room_jid(Cell, MucDomain) ->
-    <<(room_id(Cell))/binary, "@", MucDomain/binary>>.
-
-%% Centre of the cell, GeoJSON order [Lng, Lat]. This is the only location that is stored.
--spec centre_geojson(cell()) -> geojson_point().
-centre_geojson(#{geohash := Hash}) ->
-    {ok, {Lat, Lng}} = geohash:centre(Hash),
-    #{<<"type">> => <<"Point">>, <<"coordinates">> => [Lng, Lat]}.

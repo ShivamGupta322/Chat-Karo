@@ -905,7 +905,7 @@ switched over until 3e.
 ---
 
 ## ADR-018 — POST /api/locate: auth, validation and crash-safe coordinate handling
-**Status:** Accepted
+**Status:** Accepted. **Amended by ADR-023 (3g): the rooms document holds four keys (`_id`, `precision`, `createdAt`, `lastActiveAt`), no geohash and no centre; the `room_jid` format is `r_` + 26 base32 characters.**
 **Context:** Slice 3d is the first endpoint that receives raw coordinates. Privacy rules: they must never reach a log,
 a crash report, an error value, a reply or a Mongo document, even when the handler crashes after decoding. Cowboy re-raises
 handler exceptions and `cowboy_stream_h` then logs the exit reason and stack trace; `proc_lib` adds a crash report. A
@@ -1195,7 +1195,7 @@ that case fails, so the test is not vacuous.
   range) and it is the centre of the local precision-7 cell (`cellCentre`), never the raw fix. Tests use hard-coded oracle centres
   (u4pruyd 57.64869689941406, 10.407485961914062 equals the Erlang-computed value in the ADR-018 live evidence), never values derived
   from `cellCentre` itself. The request goes through `tokens.withToken` with a 10 s timeout and the abort signal.
-- **Validation by equality, not a regex.** A 200 answer is accepted only if `cell` matches `^[0-9b-hjkmnp-z]{5,7}$`, `precision` is an
+- **Validation by equality, not a regex. [Superseded by ADR-023 D7 (3g): the client now checks the shape `r_` + 26 base32 characters @ the MUC domain, not equality with a cell-derived name.]** A 200 answer is accepted only if `cell` matches `^[0-9b-hjkmnp-z]{5,7}$`, `precision` is an
   integer 5, 6 or 7 equal to `cell.length`, `range` is block/neighbourhood/area (US spelling invalid) with 7/6/5 matching, and
   `room_jid` equals "g" + precision + "_" + cell + "@" + mucDomain by exact string equality (no resource, no foreign domain, no look-alike). Equality
   is stricter than any room-address regex and means the client never builds room addresses: it only checks the server's. The assigner
@@ -1269,7 +1269,7 @@ that case fails, so the test is not vacuous.
 ---
 
 ## ADR-020 — MUC lockdown: server-created, members-only, unlisted rooms
-**Status:** Accepted (Phase 3, slice 3f-1, 2026-11-23). Amends ADR-008 (no client room creation), ADR-011 (MAM access in members-only rooms) and ADR-013 ("anyone can join any `g7_` room" and the room-disco leak). **Amended by ADR-021 (3f-2): the previous room's membership is revoked on a move (D3-A resolved).**
+**Status:** Accepted (Phase 3, slice 3f-1, 2026-11-23). Amends ADR-008 (no client room creation), ADR-011 (MAM access in members-only rooms) and ADR-013 ("anyone can join any `g7_` room" and the room-disco leak). **Amended by ADR-021 (3f-2): the previous room's membership is revoked on a move (D3-A resolved).** **D4-A resolved by ADR-023 (3g): room names are opaque (`r_` + 26 base32 characters), and the name residuals below are closed; ADR-023 lists what remains.**
 **Context:** Until now any client could create and join any `g7_*` room: `access_create` allowed every local user, rooms were public and listed, and the web client sent the instant-room `muc#owner` IQ on a 201. MAM of an open room is readable by anyone not outcast without joining. The location product needs "you can only be in the room of the cell you located into".
 
 **Decisions (user, 2026-11-23):**
@@ -1376,7 +1376,7 @@ background page, so actions were driven by in-page script), all four services he
   nearby-rooms and the owner's two own accounts; browser storage empty.
 
 ## ADR-021 — Revoke the old room's membership on move
-**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. **The restart residual is closed by ADR-022 (3f-3): see ADR-022; its U1-A overrides U2-A below for absent users at a restart.** Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
+**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). **D5 below (the cell guard `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. **The restart residual is closed by ADR-022 (3f-3): see ADR-022; its U1-A overrides U2-A below for absent users at a restart.** Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
 **Context:** Rooms are members-only and every successful `POST /api/locate` made the caller a `member` of the cell's room, but nothing took the membership away. A user who walked through ten cells stayed a member (and could rejoin, and read the 24 h MAM) of all ten. The product rule is "you are in the room of the cell you are in".
 
 **Decisions (user, 2026-11-24):**
@@ -1463,7 +1463,7 @@ driven by in-page script (the pane ran as a background page):**
 
 
 ## ADR-022 — Membership reconciliation on start and on load
-**Status:** Accepted (Phase 3, slice 3f-3, 2026-12-01). Closes the restart residual of ADR-021 (U1-A of 3f-2: "a restart of geo_service forgets the table"). Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-020 (restart trap, room owner, load sequence) and ADR-021 (tracker, lock, `revoke/3`, `format_status/1`).
+**Status:** Accepted (Phase 3, slice 3f-3, 2026-12-01). **D5 below (guards via `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** Closes the restart residual of ADR-021 (U1-A of 3f-2: "a restart of geo_service forgets the table"). Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-020 (restart trap, room owner, load sequence) and ADR-021 (tracker, lock, `revoke/3`, `format_status/1`).
 **Context:** The user to room mapping of ADR-021 lives in ETS and is lost when geo_service or its `geo_membership` owner restarts. After that, a user who is a `member` of a cell room geo_service no longer knows about keeps the membership (and the 24 h MAM access, and the right to rejoin) when they move on. MongooseIM cannot answer "which rooms is this user a member of", so geo_service has to look at the rooms.
 
 **Decisions (user, 2026-12-01):**
@@ -1541,3 +1541,115 @@ driven by in-page script (the pane ran as a background page):**
   they join; the client's ADR-020 recovery heals it with one extra locate.
 - AC13: the three test rooms loaded through the owner and deleted, both test accounts removed, their profiles and the Mongo room docs
   deleted; `muc_room_aff` = the three lobby rows; `listUsers` = alice, bob, nearby-rooms and the owner's two own accounts.
+
+## ADR-023 — Opaque room names
+**Status:** Accepted (Phase 3, slice 3g, 2026-12-03). Closes the "deterministic names" residuals of ADR-020 (D4-A) and amends ADR-018 (rooms document: four keys, no location), ADR-019 3e-3 (client validation by shape, not equality), ADR-021 D5 and ADR-022 D5 (the cell guard is a format check). Builds on ADR-016 (rooms collection), ADR-017 (secrets), ADR-018 (guarded handler) and ADR-020 (room owner, members-only rooms).
+**Context:** Every cell room was named `g<precision>_<geohash>`. Anyone who could see an XMPP room name (service disco#items after a MongooseIM restart, room disco#info, a join or IQ to a guessed name) could read the cell off it, and a guessed name was an existence oracle. The product rule is that nobody learns where a room is from its name. Phase 3's last slice replaces the names.
+
+**Decisions (user, 2026-12-03):**
+- **N1-A new key `ROOM_NAME_SECRET`.** It must differ from `JWT_SECRET` (key separation). Rejected: B, derive from `JWT_SECRET` (a JWT rotation would silently rename every room).
+- **M1-A Mongo `rooms` holds the opaque id only.** No `geohash`, no `center`; the `center_2dsphere` index is dropped. Phase 4/5 recompute names from cells. Given up: enumerating the active cells from the database, which is the protected property. Rejected: B, keep geohash and centre (the application database would map name to cell, and with MAM that is a 24 h user-to-cell history at rest).
+- **R1-A one key, no versioning.** Rotation is documented as disruptive but safe (see Consequences).
+- **G1-A delete the orphaned MAM of the old `g?_` rooms** (8 messages in 7 archives; done by the orchestrator with MongooseIM stopped, counts under Live evidence). Rejected: B, leave it for the Phase 4 MAM purge.
+- **P1-A accept and document two residuals** for Phase 4/6 (see Residuals). Rejected: B, daily epoch-rotating names now.
+
+**Decision:**
+1. **Name.** `"r_" ++ base32lower(first 130 bits of HMAC-SHA256(Key, "nearby-room/v1:" ++ [$0 + Precision] ++ ":" ++ Geohash))`: 28 bytes, format `^r_[a-z2-7]{26}$`. RFC 4648 base32 lowercased (`abcdefghijklmnopqrstuvwxyz234567`) survives MongooseIM's nodeprep case folding; 130 bits is exactly 26 characters, no padding, and above the RFC 2104 truncation guidance. The `v1` tag and the precision give domain separation; the precision is not encoded in the name. `r_` cannot collide with `lobby`, the room owner (`[a-z][a-z0-9-]`), `u` + hex or the old `g7_`.
+2. **Math.** All cells are about 2^35 (precision 7); the birthday bound is about 2^-61 (about 2^-91 for a million rooms); a blind guess is 2^130. With the key every precision-7 cell can be enumerated offline (about 3.4e10 HMACs), so **the key is the whole secret**. Collisions are not handled.
+3. **Key.** `ROOM_NAME_SECRET`: the `JWT_SECRET` rules (32..512 printable ASCII without `"` or `\`, at least 10 distinct characters, not `change-me*`; `geo_config:parse_room_name_secret/1` reuses `parse_jwt_secret/1`), and it must differ from the JWT secret, else `{bad_config, room_name_secret}` (validated after `xmpp_room_owner`). Raw bytes are the HMAC key. It is added to the `geo_log_redact` static secrets (`geo_service_app:secrets/2`), handed only to the locate handler (`geo_http:dispatch/1` removes it from the session and renew handlers' config), set on the geo_service container only, never mongooseim, never `VITE_*`.
+4. **`geo_room_name` owns names** (pure, no logging): `room_id/2`, `room_jid/3`, `is_room_id/1`, `is_room_jid/2`. `geo_cell` loses `room_id/1`, `parse_room_id/1`, `room_jid/2` and (M1-A) `centre_geojson/1`. Both duplicated `is_cell_room/2` guards (`geo_room_access`, `geo_reconcile`) become `geo_room_name:is_room_jid(RoomJid, MucDomain)`: domain equality plus the format. Recompute-and-compare is impossible (the reconciler and the revoke path have no cell). A format check suffices because only the room owner can create rooms (ADR-020 D1). `g7_`, the lobby and foreign rooms fail the guard and are never touched: no admin call, `room_revoke_failed` with `step => guard`, `reason => not_a_cell_room`.
+5. **`/api/locate`.** Same shape and key order `{cell, precision, range, room_jid}`; only the `room_jid` format changes. `cell` stays (the UI label and the "answer is for my cell" check; it leaks nothing a caller does not already know). The handler computes the room id once inside the guarded section and uses it for the store, the grant and the reply; `geo_locate:response/3` takes the room JID.
+6. **Mongo `rooms`:** `{_id: "r_<26>", precision, createdAt, lastActiveAt}`, four keys. `geo_store:touch_room/2,3` and `get_room/1` take the opaque id and the precision; `decode/1` requires `geo_room_name:is_room_id/1` and precision 5..7. `center_2dsphere` is gone from `infra/mongo/init-indexes.js`; an existing dev database needs `db.rooms.dropIndex("center_2dsphere")` once. TTL (`lastActiveAt_ttl`, 7 days) is unchanged.
+7. **Client (amends ADR-019 3e-3 "validation by equality").** A 200 is accepted only if `cell` matches `^[0-9b-hjkmnp-z]{5,7}$`, `precision` is 5, 6 or 7 and equals `cell.length`, `range` matches, and `room_jid` splits at the first `@` (at index 28) into a local part matching `^r_[a-z2-7]{26}$` and a domain equal to `mucDomain` (no resource, no second `@`, no foreign or look-alike domain). The assigner still requires `block`, 7 and the requested geohash. The client cannot check that a name belongs to that cell: it is an HMAC under a server-side key. This is accepted; the server is the authority and a wrong room refuses the join. The error table is unchanged; only the definition of a bad response changed.
+8. **Logs.** A room name is never logged. `geo_log_redact` gains the backstop pattern `\br_[a-z2-7]{26}\b` and the key is a static secret. Room names get a distinct `[REDACTED:room]` mask (every other secret keeps `[REDACTED]`), so a log scan for `REDACTED:room` can detect a leak while the backstop still keeps the name out of the output; with a shared mask every scan would pass by construction. The leading `\b` does not match a name glued to a preceding word character (`x_r_...`), acceptable because names are never concatenated.
+9. **Old names** are ignored by the guards; the tracker starts empty; there is no migration code.
+10. **The lobby keeps its name**; `dev-seed.sh` is unchanged.
+
+**Verified facts (MongooseIM 6.2.1 source in the container; psql and mongosh counts, 2026-12-03):**
+1. `mod_muc` `max_room_id` defaults to `infinity` (`mod_muc.erl:221`, `:265`) and is unset in our template; it is checked only in `check_user_can_create_room/5` (`:856-859`). `max_room_name` and `max_room_desc` limit title and description, not the id (`mod_muc_room.erl:3276`, `:3283`).
+2. Localparts go through `stringprep:nodeprep` (case-folds to lowercase) and must be under 1024 bytes (`jid.erl:38`, `:185`). Postgres `muc_rooms.room_name` is `VARCHAR(250)` (`priv/pg.sql:276`) and `mam_server_user.user_name` is `varchar(250)` (`:219`). A 28-byte lowercase `[a-z2-7_]` name fits; base64 or uppercase would be corrupted by case folding.
+3. Service disco#items (`iq_disco_items/4`, `mod_muc.erl:944-947`) merges online rooms with `get_persistent_vh_rooms` (`:1168`); loaded rooms are filtered through `room_to_item/4` (`:956`); stored unloaded rooms are listed to anyone by name (`:967-971`). Still true for opaque names, but they carry no cell.
+4. Room disco#info (`mod_muc_room.erl:3790-3798`, `:3823-3828`) has no affiliation check and returns the identity name `get_title/1` (`:3855`; the localpart when the title is empty) and `muc#roominfo_occupants`. It is still answered for opaque rooms.
+5. Packets to an unloaded room (`route_to_room/4` :647; `get_registered_room_or_route_error/4` :667): a typeless presence goes through `check_user_can_create_room` (:677) and a non-owner gets `not-allowed` whether the room is stored or not. **Any other packet (IQ, message) calls `restore_room` with no ACL check** (:719-750): a missing room is `item-not-found`, a stored room is restored (loaded) by the sender. So disco#info on a guessed `g7_` name is `item-not-found`, and a joiner gets `not-allowed` for any unloaded name.
+6. `check_user_can_create_room_failed` is logged at warning with `room_id` (:860+): the attacker's probe string (ADR-020 D6, unchanged).
+7. Admin GraphQL and CLI accept any lowercase localpart; the ADR-020 and ADR-022 call sequences do not depend on the format.
+8. Web `xmpp/jid.ts` `ROOM_LOCALPART = /^[a-z0-9][a-z0-9_.-]{0,63}$/` accepts `r_` + 26 characters (`client.joinRoom` checks it); no change there.
+9. Postgres: `muc_rooms` 1 (`lobby`), `muc_room_aff` 3, no `g7_` room or membership. `mam_server_user` had 11 rows on the muc hosts, 7 of them `g?_*`, holding 8 `mam_muc_message` rows (orphaned test data); lobby 199.
+10. Mongo `rooms` had 0 documents; indexes `_id_`, `center_2dsphere`, `lastActiveAt_ttl` (604800 s).
+11. Inventory of names and cells in geo_service: `geo_cell:room_id/1`, `parse_room_id/1`, `room_jid/2` were used by `geo_http_locate` (grant), `geo_locate:response/3`, `geo_store:upsert/2` and `get_room/1`, and the two `is_cell_room/2` guards; `geo_cell:centre_geojson/1` only by `geo_store`. `geo_membership` stores opaque JIDs and never parses. No log line carried a room name or a cell. Web: `api/locate.ts` was the only place that built or compared a room name; labels use `room.cell`.
+
+**Test vectors** (Node `crypto` and Python `hmac`/`base64.b32encode`; Key `test-room-name-key-0123456789abcdef`): p7 `u4pruyd` → `r_nbb4vyrjjtcyurctiqll4i5p6l`; p7 `u4pruye` → `r_jamvwvbtr7auaq5khghvmatyiy`; p6 `u4pruy` → `r_onaamr6ecnpwtuts625b2ua4c7`; p5 `u4pru` → `r_45xdkaaa6qptueekayrrugkwqy`; Key `other-room-name-key-0123456789abcdef`, p7 `u4pruyd` → `r_4zmsruc67x233rzexdoouhkktv` (`geo_room_name_tests`).
+
+**Residuals (do not claim "cells are hidden from users"):**
+- **Spoofing (P1 residual 1).** 3g hides cells from XMPP observers only. Anyone with a token can claim any location through `/api/locate` and so learn the room name of any cell. Phase 4 `geo_rate` and a jump check mitigate; Phase 6.
+- **Past-visitor monitoring (P1 residual 2).** Someone who was once in a room knows its name and can watch its occupant count via room disco#info (answered to anyone, fact 4) and test whether it exists. For strangers a name is unlinkable to a place.
+- **IQ restore bypasses the reconciler (fact 5, pre-existing).** Any user can load a stored room by sending it an IQ; after a MongooseIM restart the names are listed (fact 3), so an outsider can load every room. Such rooms are never reconfigured or reconciled, stale memberships revive until the next sweep, and resource abuse is possible. Follow-up: a periodic sweep or reconcile-on-fast-path (Phase 4), a service-disco restriction or rate limit (Phase 6).
+- Service disco#items still lists stored unloaded rooms by name to everyone after a restart (fact 3): names without cells.
+- Timing: the fast and the slow path tell the requester whether the room was loaded; a join to a known name answers `registration-required` versus `not-allowed` (name holders only). The HMAC cost is constant.
+- MongooseIM logs the probe string at warning on a denied creation (fact 6).
+
+**Consequences:**
+- **Breaking dev change:** geo_service refuses to start until `ROOM_NAME_SECRET` is in `.env` (`openssl rand -hex 32`; different from `JWT_SECRET`). `.env.example`, `docker-compose.yml`, `sys.config.src` and `shell.config` carry it.
+- **Rotating the key renames every room.** Message history (at most 24 h of MAM) of the old names is lost to users, old rooms stay in PostgreSQL and Mongo as orphans until the Phase 4 purge and idle room deletion, and every user is re-granted on their next locate. Safe, but disruptive: rotate only if the key leaks. If the key leaks, assume every cell's name is computable.
+- **Treat the key like `JWT_SECRET`:** never logged (static secret and `r_` pattern, both tested), never in the web bundle, never in the session handlers' config (tested).
+- `geo_cell` is smaller and no longer produces names; nothing in geo_service parses a name into a cell.
+- The rooms collection cannot be queried by geohash or by location any more. Phase 4/5 recompute names from cells (neighbours: `_id $in`; one name per precision; places keyed later).
+- `CLAUDE.md` still mentions a `rooms.center` 2dsphere index: the user updates it (proposals in the slice plan).
+- Bundle: JS 275 032 B raw (86 563 B by `gzip -c | wc -c`), +98 B against the 274 934 B baseline; the ceiling for this slice was 278 934 B. **New baseline 275 032 B** (next ceiling 279 032 B).
+
+### Live evidence (3g)
+**2026-12-03, rebuilt geo_service image with the owner's `ROOM_NAME_SECRET` (geo_service started healthy, so the secret passed
+validation), all four services healthy; API + XMPP driven by scratchpad scripts with fresh `/api/session` identities (credentials in
+scratchpad files, never printed, deleted afterwards). Room names below are masked as `<rA>`/`<rB>` except where noted:**
+- AC8 setup: `db.rooms.dropIndex("center_2dsphere")` → dropped; `getIndexes` = `_id_`, `lastActiveAt_ttl`. G1-A (2026-12-03, before
+  the coder started, mongooseim stopped, one transaction): old `g?_` MAM archives 7 → 0, their messages 8 → 0; lobby history 199
+  untouched.
+- AC9: two identities located at test spot A both got 200 with the same `room_jid` `<rA>@muc.chaterl.localhost` (it matches
+  `^r_[a-z2-7]{26}@muc\.chaterl\.localhost$`, contains no geohash, and differs from the test-key vector, so the real key was in
+  use; the real name is deliberately not recorded here, since a name next to its cell would be a valid pairing for as long as the
+  key is in use). User 1 joined and posted; user 2 joined the same room and read that
+  message back through MAM. `listRoomAffiliations <rA>` = nearby-rooms OWNER + both users MEMBER; `getRoomConfig` title "",
+  membersOnly true, public false, publicList false, persistent true. (Chatting was proven by scripts, one after the other, not in
+  two simultaneous browser tabs.)
+- AC9 round 2, in the browser (so the web `validate()` path in `api/locate.ts` was exercised): two fresh identities (`opaque_a`,
+  `opaque_b`) in two tabs at test spot A. Each got `/api/session` 201 and `/api/locate` 200, the client accepted the answer and
+  joined `<rA>` (the join presence went to a name matching `^r_[a-z2-7]{26}@muc\.chaterl\.localhost$`; both tabs' room names were
+  compared in the page and are equal, and equal to the script run above). The UI showed "Area u4pruyd" and no room name anywhere in
+  the page text, "People here · 2", and messages delivered both ways. After reloading tab B and picking spot A again (one more
+  `/api/locate` 200), both messages came back from MAM.
+- AC10 outsider probes (raw XMPP as alice, password read from `.env` by the script, never printed):
+  - Service disco#items while `<rA>` was loaded: only `lobby` listed (stored, not loaded); 0 cell-like and 0 opaque names.
+  - `<rA>`: disco#info answered with identity name `<rA>` (nothing containing the geohash) and occupants 0 (P1 residual);
+    join → `registration-required`; MAM → `not-allowed`, 0 messages; room disco#items → `forbidden`.
+  - `g7_u4pruyd`: disco#info → `item-not-found`; join → `not-allowed`; MAM → `item-not-found`.
+  - A random valid-format `r_` name: disco#info → `item-not-found`; join → `not-allowed`; MAM → `item-not-found`.
+  - `muc_rooms` count 2 before and after (the probes created nothing).
+- AC11: after `docker compose restart mongooseim`, the owner's `listRooms` showed 0 loaded rooms. The outsider's service disco#items
+  then listed `lobby` and **one opaque name** (no `g?_`, nothing with a geohash). The outsider's disco#info on that name **loaded the
+  room** (the owner's `listRooms` then showed it), confirming the fact 5 IQ-restore residual; the outsider still got
+  `registration-required` and `not-allowed`.
+- AC12: user 1 moved A → B (B on the slow path, 316 ms): received the 321 for `<rA>` with no 110; MAM on `<rA>` → `not-allowed`;
+  rejoin `<rA>` → `registration-required`. `<rA>` = owner + user 2; `<rB>` = owner + user 1; user 1's `muc_room_aff` count 1.
+- AC13: with both users offline, `docker compose restart geo_service` → `reconcile_done` with `rooms: 2, members: 2, revoked: 2`;
+  `<rA>` and `<rB>` = owner only. Whole-stack variant: user 1 located at B; `docker compose restart mongooseim geo_service`; user 1
+  locates C → user 1 has 2 rows (the stale `<rB>` plus C); user 2 locates B → within about 4 s `<rB>` = owner + user 2, and user 1 is
+  back to 1 row.
+- AC14 at rest: Mongo `rooms` 3 documents, all `_id` in `r_` format, the only key set `_id, createdAt, lastActiveAt, precision`;
+  `countDocuments({geohash:{$exists:true}})` 0, `countDocuments({center:{$exists:true}})` 0. Postgres `muc_rooms` = `lobby` + 3 opaque
+  rooms; `mam_server_user` rows named `g[5-7]_` on the muc host: 0.
+- AC15 logs: geo_service (237 lines) 0 hits for `r_[a-z2-7]{26}`, `u4pruy`, `g7_`, the A/B/C cell-centre digits, `muc.chaterl`,
+  `eyJ`, `xp1_`, `room_revoke_failed`, `reconcile_failed`, `locate_crashed`; test localparts appear only in `session_created`.
+  MongooseIM: 0 lines with an `r_` name and a geohash; `muc_admin_query` 0; 2 × `check_user_can_create_room_failed` (the AC10 joins of
+  `g7_u4pruyd` and the random `r_` name, ADR-020 D6).
+  - Round 2 re-check (2026-12-04, image with the distinct `[REDACTED:room]` mask): with the shared mask the `r_` grep above proved
+    nothing, because a logged name would have been masked as `[REDACTED]`. After a fresh identity's session, locate A, join,
+    message, move to B (321) and a `docker compose restart geo_service`, the geo_service log (83 lines) had **0** `[REDACTED]` and
+    **0** `REDACTED:room` hits, and 0 hits for `r_[a-z2-7]{26}`, `u4pruy`, `g7_`, `muc.chaterl`, `eyJ` and `xp1_`. So no room name
+    (or other secret) reached a log line on these paths.
+- AC17 (round 2): the browser and script identities (`opaque_a`, `opaque_b`, `g3_log`) removed with their profiles, the remaining
+  opaque rooms loaded through the owner and deleted, Mongo room documents deleted; `muc_room_aff` = the three lobby rows;
+  `listUsers` = baseline.
+- AC16: production build JS 275 032 B (gzip 86 563 B), +98 B over the 274 934 B baseline, under the 278 934 B ceiling; 0 hits for
+  `g7_` and `Test spot A`; 1 hit for the `r_[a-z2-7]` regex.
+- AC17 cleanup: the 3 test rooms loaded through the owner and deleted, both test accounts removed, their profiles and the Mongo room
+  documents deleted; `muc_room_aff` = the three lobby rows; `listUsers` = alice, bob, nearby-rooms and the owner's two own accounts.

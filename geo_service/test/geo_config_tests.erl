@@ -389,8 +389,15 @@ base_mongo(Overrides) ->
 %%% session() -------------------------------------------------------------------------------
 
 -define(SESSION_KEYS, [
-    jwt_secret, xmpp_domain, mim_admin_url, mim_admin_user, mim_admin_password, xmpp_room_owner
+    jwt_secret,
+    room_name_secret,
+    xmpp_domain,
+    mim_admin_url,
+    mim_admin_user,
+    mim_admin_password,
+    xmpp_room_owner
 ]).
+-define(GOOD_ROOM_SECRET, "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210").
 -define(GOOD_SECRET, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef").
 
 jwt_secret_accepts_test_() ->
@@ -502,6 +509,35 @@ room_owner_rejects_test_() ->
         ]
     ].
 
+room_name_secret_accepts_test_() ->
+    [
+        ?_assertEqual(
+            {ok, <<?GOOD_ROOM_SECRET>>}, geo_config:parse_room_name_secret(?GOOD_ROOM_SECRET)
+        ),
+        ?_assertEqual(
+            {ok, <<?GOOD_ROOM_SECRET>>}, geo_config:parse_room_name_secret(<<?GOOD_ROOM_SECRET>>)
+        ),
+        ?_assertMatch({ok, _}, geo_config:parse_room_name_secret(sample_secret(512)))
+    ].
+
+room_name_secret_rejects_test_() ->
+    [
+        ?_assertEqual(error, geo_config:parse_room_name_secret(In))
+     || In <- [
+            "",
+            undefined,
+            sample_secret(31),
+            sample_secret(513),
+            lists:duplicate(32, $a),
+            "change-me-to-another-long-random-string",
+            "Change-Me-" ++ sample_secret(54),
+            sample_secret(40) ++ "\"",
+            sample_secret(40) ++ "\\",
+            123,
+            [a, b]
+        ]
+    ].
+
 session_test_() ->
     {foreach, fun save_session_env/0, fun restore_env/1, [
         fun(_) ->
@@ -510,6 +546,7 @@ session_test_() ->
                 ?_assertMatch(
                     {ok, #{
                         jwt_secret := <<?GOOD_SECRET>>,
+                        room_name_key := <<?GOOD_ROOM_SECRET>>,
                         xmpp_domain := <<"chaterl.localhost">>,
                         muc_domain := <<"muc.chaterl.localhost">>,
                         room_owner := <<"nearby-rooms">>,
@@ -537,6 +574,12 @@ session_test_() ->
                 {jwt_secret, ""},
                 {jwt_secret, "short"},
                 {jwt_secret, lists:duplicate(40, $a)},
+                {room_name_secret, ""},
+                {room_name_secret, "short"},
+                {room_name_secret, lists:duplicate(40, $a)},
+                {room_name_secret, "change-me-to-another-long-random-string"},
+                %% must differ from the JWT secret (ADR-023)
+                {room_name_secret, ?GOOD_SECRET},
                 {xmpp_domain, ""},
                 {mim_admin_url, "https://mongooseim:5551/api/graphql"},
                 {mim_admin_user, ""},
@@ -555,6 +598,25 @@ session_test_() ->
                     base_session(#{}),
                     unset(xmpp_domain),
                     ?_assertEqual({error, {bad_config, xmpp_domain}}, geo_config:session())
+                end,
+                fun(_) ->
+                    base_session(#{}),
+                    unset(room_name_secret),
+                    ?_assertEqual({error, {bad_config, room_name_secret}}, geo_config:session())
+                end,
+                %% The room-name secret is validated after the room owner.
+                fun(_) ->
+                    base_session(#{xmpp_room_owner => "Bad Owner", room_name_secret => ""}),
+                    ?_assertEqual({error, {bad_config, xmpp_room_owner}}, geo_config:session())
+                end,
+                %% Neither the value nor an equal-to-JWT value is echoed in the error.
+                fun(_) ->
+                    base_session(#{room_name_secret => ?PW_SENTINEL ++ "\""}),
+                    Result = geo_config:session(),
+                    [
+                        ?_assertEqual({error, {bad_config, room_name_secret}}, Result),
+                        ?_assertEqual(nomatch, string:find(printed(Result), ?PW_SENTINEL))
+                    ]
                 end,
                 fun(_) ->
                     base_session(#{}),
@@ -621,6 +683,7 @@ save_session_env() ->
 base_session(Overrides) ->
     Base = #{
         jwt_secret => ?GOOD_SECRET,
+        room_name_secret => ?GOOD_ROOM_SECRET,
         xmpp_domain => "chaterl.localhost",
         mim_admin_url => "http://mongooseim:5551/api/graphql",
         mim_admin_user => "admin",

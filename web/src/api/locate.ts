@@ -1,5 +1,7 @@
 // POST /api/locate (ADR-018, ADR-019 D3). The body is the centre of the caller's precision-7 cell, built from
 // exactly two fields. Never throws, never logs: every outcome is a value.
+// Room names are opaque (ADR-023): the client checks the SHAPE of room_jid (r_ + 26 base32 characters
+// @ the MUC domain), not that it belongs to the cell. It cannot: the name is an HMAC under a server-side key.
 import { isRecord, statusError, type ApiError, type ApiResult, type Http } from './http';
 import type { TokenAccess } from './tokenManager';
 
@@ -28,6 +30,7 @@ export interface LocateApi {
   locate: (point: LocatePoint, signal: AbortSignal) => Promise<LocateResult>;
 }
 
+const ROOM_LOCAL_RE = /^r_[a-z2-7]{26}$/;
 const CELL_RE = /^[0-9b-hjkmnp-z]{5,7}$/;
 const RANGE_PRECISION: Record<LocateRange, 5 | 6 | 7> = { block: 7, neighbourhood: 6, area: 5 };
 const UNAVAILABLE_STATUSES = new Set([500, 502, 503, 504]);
@@ -60,7 +63,12 @@ function validate(body: unknown, mucDomain: string): LocateAnswer | null {
   if (precision !== 5 && precision !== 6 && precision !== 7) return null;
   if (cell.length !== precision) return null;
   if (!isRange(range) || RANGE_PRECISION[range] !== precision) return null;
-  if (roomJid !== `g${String(precision)}_${cell}@${mucDomain}`) return null;
+  if (typeof roomJid !== 'string') return null;
+  // Local part, then exactly the MUC domain: no resource, no second '@', no foreign domain.
+  const at = roomJid.indexOf('@');
+  if (at !== 28) return null;
+  if (!ROOM_LOCAL_RE.test(roomJid.slice(0, at))) return null;
+  if (roomJid.slice(at + 1) !== mucDomain) return null;
   return { cell, precision, range, roomJid };
 }
 

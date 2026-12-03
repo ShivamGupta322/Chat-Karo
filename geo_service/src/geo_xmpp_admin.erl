@@ -301,7 +301,7 @@ list_members_request(Admin, RoomJid) ->
 list_occupants_request(Admin, RoomJid) ->
     request(Admin, ?LIST_OCCUPANTS_QUERY, #{<<"room">> => RoomJid}).
 
-%% The configuration every g7_* room must have (ADR-020). Also the dev-seed JSON.
+%% The configuration every cell room (r_*) must have (ADR-020). Also the dev-seed JSON.
 -spec room_config() -> #{binary() => boolean() | []}.
 room_config() ->
     #{

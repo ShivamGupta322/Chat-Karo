@@ -12,9 +12,12 @@ const B = { precision: 7, geohash: 'u4pruye' } as const;
 const CENTRE_A = { lat: 57.64869689941406, lng: 10.407485961914062 };
 const CENTRE_B = { lat: 57.64869689941406, lng: 10.408859252929688 };
 
+// Opaque room names (ADR-023); the client cannot derive them from a cell.
+const ROOMS: Record<string, string> = { u4pruyd: 'r_nbb4vyrjjtcyurctiqll4i5p6l', u4pruye: 'r_jamvwvbtr7auaq5khghvmatyiy' };
+const roomOf = (cell: string): string => ROOMS[cell] ?? 'r_onaamr6ecnpwtuts625b2ua4c7';
 const answer = (cell: string): LocateResult => ({
   ok: true,
-  value: { cell, precision: 7, range: 'block', roomJid: `g7_${cell}@${MUC}` },
+  value: { cell, precision: 7, range: 'block', roomJid: `${roomOf(cell)}@${MUC}` },
 });
 const failure = (error: Extract<LocateResult, { ok: false }>['error']): LocateResult => ({
   ok: false,
@@ -103,7 +106,7 @@ describe('createRoomAssigner', () => {
     expect(assigner.getState()).toEqual({
       status: 'assigned',
       cell: A,
-      room: { jid: `g7_u4pruyd@${MUC}`, cell: 'u4pruyd' },
+      room: { jid: `r_nbb4vyrjjtcyurctiqll4i5p6l@${MUC}`, cell: 'u4pruyd' },
     });
   });
 
@@ -137,13 +140,13 @@ describe('createRoomAssigner', () => {
     expect(assigner.getState()).toEqual({
       status: 'assigning',
       cell: B,
-      room: { jid: `g7_u4pruyd@${MUC}`, cell: 'u4pruyd' },
+      room: { jid: `r_nbb4vyrjjtcyurctiqll4i5p6l@${MUC}`, cell: 'u4pruyd' },
     });
     reqs[1]?.resolve(answer('u4pruye'));
     await flush();
     expect(assigner.getState()).toMatchObject({
       status: 'assigned',
-      room: { jid: `g7_u4pruye@${MUC}` },
+      room: { jid: `r_jamvwvbtr7auaq5khghvmatyiy@${MUC}` },
     });
   });
 
@@ -200,7 +203,7 @@ describe('createRoomAssigner', () => {
   });
 
   it.each([
-    ['another cell', { cell: 'u4pruye', roomJid: `g7_u4pruye@${MUC}` }],
+    ['another cell', { cell: 'u4pruye', roomJid: `${roomOf('u4pruye')}@${MUC}` }],
     ['precision 6', { precision: 6 as const }],
     ['range area', { range: 'area' as const }],
   ])('a local check rejects an answer with %s: failed, no room', async (_n, patch) => {
@@ -418,7 +421,7 @@ describe('createRoomAssigner refresh()', () => {
   const assignedA = {
     status: 'assigned',
     cell: A,
-    room: { jid: `g7_u4pruyd@${MUC}`, cell: 'u4pruyd' },
+    room: { jid: `r_nbb4vyrjjtcyurctiqll4i5p6l@${MUC}`, cell: 'u4pruyd' },
   } as const;
 
   async function assigned(): Promise<ReturnType<typeof setup>> {

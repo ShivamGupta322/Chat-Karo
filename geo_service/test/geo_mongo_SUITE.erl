@@ -11,6 +11,7 @@
     init_indexes_drift_guard/1,
     ready_200/1,
     touch_room_create_then_update/1,
+    get_room_bad_document/1,
     same_cell_two_points_one_doc/1,
     get_room_missing/1,
     insert_one_and_delete_one/1,
@@ -47,6 +48,7 @@ groups() ->
             touch_room_create_then_update,
             same_cell_two_points_one_doc,
             get_room_missing,
+            get_room_bad_document,
             insert_one_and_delete_one,
             profile_nickname_unique_ci,
             profile_lifecycle,
@@ -65,15 +67,11 @@ init_per_suite(Config) ->
             start_app(Hosts, "", ""),
             wait_ready(10000),
             {true, _} = run_command(#{<<"dropDatabase">> => 1}),
-            %% The same two indexes as infra/mongo/init-indexes.js (init_indexes_drift_guard
-            %% checks that file still declares them). The code never creates indexes itself.
+            %% The same indexes as infra/mongo/init-indexes.js (init_indexes_drift_guard checks
+            %% that file still declares them). The code never creates indexes itself.
             {true, #{<<"ok">> := Ok}} = run_command(#{
                 <<"createIndexes">> => <<"rooms">>,
                 <<"indexes">> => [
-                    #{
-                        <<"key">> => #{<<"center">> => <<"2dsphere">>},
-                        <<"name">> => <<"center_2dsphere">>
-                    },
                     #{
                         <<"key">> => #{<<"lastActiveAt">> => 1},
                         <<"name">> => <<"lastActiveAt_ttl">>,
@@ -115,7 +113,8 @@ init_indexes_drift_guard(_Config) ->
     Path = filename:join([filename:dirname(?FILE), "..", "..", "infra", "mongo", "init-indexes.js"]),
     {ok, Bin} = file:read_file(Path),
     Text = binary_to_list(Bin),
-    true = string:find(Text, "center_2dsphere") =/= nomatch,
+    %% rooms hold no location (ADR-023): no index on a centre
+    nomatch = re:run(Text, "createIndex\\(\\s*\\{\\s*center", [{capture, none}]),
     true = string:find(Text, "lastActiveAt_ttl") =/= nomatch,
     true = string:find(Text, "expireAfterSeconds: 7 * 24 * 3600") =/= nomatch,
     %% profiles: case-insensitive unique nickname (en, strength 2) and the pending-reservation TTL.
@@ -136,76 +135,74 @@ ready_200(_Config) ->
     true = geo_mongo:ready().
 
 touch_room_create_then_update(_Config) ->
-    {ok, Block} = geo_cell:from_point(57.64911, 10.40744, block),
-    {ok, Neighbourhood} = geo_cell:from_point(57.64911, 10.40744, neighbourhood),
-    {ok, Area} = geo_cell:from_point(57.64911, 10.40744, area),
-    {ok, Zs} = geo_cell:parse_cell(7, <<"zzzzzzz">>),
-    {ok, Xb} = geo_cell:parse_cell(7, <<"xbpbpbp">>),
+    Block = geo_test_rooms:id(<<"u4pruyd">>),
+    Others = [
+        geo_test_rooms:id(H)
+     || H <- [<<"u4pruy">>, <<"u4pru">>, <<"zzzzzzz">>, <<"xbpbpbp">>]
+    ],
     Now1 = os:timestamp(),
-    {ok, created} = geo_store:touch_room(Block, Now1),
+    {ok, created} = geo_store:touch_room(Block, 7, Now1),
     lists:foreach(
-        fun(Cell) -> {ok, created} = geo_store:touch_room(Cell, Now1) end,
-        [Neighbourhood, Area, Zs, Xb]
+        fun({Id, P}) -> {ok, created} = geo_store:touch_room(Id, P, Now1) end,
+        lists:zip(Others, [6, 5, 7, 7])
     ),
     timer:sleep(2000),
     Now2 = os:timestamp(),
-    {ok, updated} = geo_store:touch_room(Block, Now2),
+    {ok, updated} = geo_store:touch_room(Block, 7, Now2),
     {ok, Room} = geo_store:get_room(Block),
-    #{
-        id := <<"g7_u4pruyd">>,
-        precision := 7,
-        geohash := <<"u4pruyd">>,
-        center := Center,
-        created_at := CreatedAt,
-        last_active_at := LastActiveAt
-    } = Room,
-    Center = geo_cell:centre_geojson(Block),
+    %% Exactly four keys in the read model: no cell, no location.
+    [created_at, id, last_active_at, precision] = lists:sort(maps:keys(Room)),
+    #{id := Block, precision := 7, created_at := CreatedAt, last_active_at := LastActiveAt} = Room,
     true = ms(CreatedAt) =:= ms(Now1),
     true = ms(LastActiveAt) =:= ms(Now2),
     true = ms(LastActiveAt) - ms(CreatedAt) >= 1900,
     lists:foreach(
-        fun(Cell) ->
-            #{geohash := Hash} = Cell,
-            Id = geo_cell:room_id(Cell),
+        fun({Id, P}) ->
             {ok, Doc} = geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => Id}, #{}),
-            %% Exactly these six keys: nothing else (no raw coordinates) is stored.
-            [
-                <<"_id">>,
-                <<"center">>,
-                <<"createdAt">>,
-                <<"geohash">>,
-                <<"lastActiveAt">>,
-                <<"precision">>
-            ] =
+            %% Exactly these four keys: nothing else (no raw coordinates, no geohash, no
+            %% centre) is stored.
+            [<<"_id">>, <<"createdAt">>, <<"lastActiveAt">>, <<"precision">>] =
                 lists:sort(maps:keys(Doc)),
             Id = maps:get(<<"_id">>, Doc),
-            Hash = maps:get(<<"geohash">>, Doc),
-            Precision = maps:get(precision, Cell),
-            Precision = maps:get(<<"precision">>, Doc),
-            Centre = geo_cell:centre_geojson(Cell),
-            Centre = maps:get(<<"center">>, Doc)
+            P = maps:get(<<"precision">>, Doc)
         end,
-        [Block, Neighbourhood, Area, Zs, Xb]
-    ).
+        lists:zip([Block | Others], [7, 6, 5, 7, 7])
+    ),
+    %% no document in the collection carries a geohash or a centre
+    0 = count_where(#{<<"geohash">> => #{<<"$exists">> => true}}),
+    0 = count_where(#{<<"center">> => #{<<"$exists">> => true}}).
 
 same_cell_two_points_one_doc(_Config) ->
     {ok, A} = geo_cell:from_point(48.85837, 2.29448, block),
     {ok, B} = geo_cell:from_point(48.85839, 2.29451, block),
     A = B,
-    {ok, created} = geo_store:touch_room(A),
-    {ok, updated} = geo_store:touch_room(B),
-    1 = count_rooms(geo_cell:room_id(A)).
+    IdA = geo_room_name:room_id(geo_test_rooms:key(), A),
+    IdB = geo_room_name:room_id(geo_test_rooms:key(), B),
+    {ok, created} = geo_store:touch_room(IdA, 7),
+    {ok, updated} = geo_store:touch_room(IdB, 7),
+    1 = count_rooms(IdA).
 
 get_room_missing(_Config) ->
-    {ok, Cell} = geo_cell:parse_cell(7, <<"s000000">>),
-    not_found = geo_store:get_room(Cell).
+    not_found = geo_store:get_room(geo_test_rooms:id(<<"s000000">>)).
+
+%% A stored document that does not look like a room (bad _id, bad precision) is a bad_document.
+get_room_bad_document(_Config) ->
+    Good = geo_test_rooms:id(<<"s000009">>),
+    Now = os:timestamp(),
+    Doc = fun(Id, P) ->
+        #{<<"_id">> => Id, <<"precision">> => P, <<"createdAt">> => Now, <<"lastActiveAt">> => Now}
+    end,
+    {ok, _} = geo_mongo:insert_one(<<"rooms">>, Doc(<<"g7_u4pruyd">>, 7)),
+    {ok, _} = geo_mongo:insert_one(<<"rooms">>, Doc(Good, 4)),
+    {error, bad_document} = geo_store:get_room(<<"g7_u4pruyd">>),
+    {error, bad_document} = geo_store:get_room(Good).
 
 concurrent_touch_same_new_cell(_Config) ->
-    {ok, Cell} = geo_cell:parse_cell(7, <<"ezs42e5">>),
+    Id = geo_test_rooms:id(<<"ezs42e5">>),
     Self = self(),
     N = 20,
     lists:foreach(
-        fun(I) -> spawn_link(fun() -> Self ! {touched, I, geo_store:touch_room(Cell)} end) end,
+        fun(I) -> spawn_link(fun() -> Self ! {touched, I, geo_store:touch_room(Id, 7)} end) end,
         lists:seq(1, N)
     ),
     Results = [
@@ -218,7 +215,7 @@ concurrent_touch_same_new_cell(_Config) ->
     1 = length([R || R = {ok, created} <- Results]),
     19 = length([R || R = {ok, updated} <- Results]),
     N = length([R || {ok, _} = R <- Results]),
-    1 = count_rooms(geo_cell:room_id(Cell)).
+    1 = count_rooms(Id).
 
 insert_one_and_delete_one(_Config) ->
     Doc = #{<<"_id">> => <<"ct_insert_1">>, <<"nickname">> => <<"CtInsertOne">>},
@@ -276,8 +273,7 @@ topology_restart(_Config) ->
         end,
         15000
     ),
-    {ok, Cell} = geo_cell:parse_cell(7, <<"s000001">>),
-    {ok, created} = geo_store:touch_room(Cell).
+    {ok, created} = geo_store:touch_room(geo_test_rooms:id(<<"s000001">>), 7).
 
 %% Regression for the orphan-pool leak (ADR-016 quirk 9): killing the pool must leave exactly
 %% one pool under mc_pool_sup once mc_server has replaced it (a transient child spec would
@@ -286,11 +282,11 @@ pool_kill_does_not_leak(_Config) ->
     [{_, Old, _, _}] = supervisor:which_children(mc_pool_sup),
     true = is_pid(Old),
     exit(Old, kill),
-    {ok, Cell} = geo_cell:parse_cell(7, <<"s000003">>),
+    Id = geo_test_rooms:id(<<"s000003">>),
     wait_until(
         fun() ->
             geo_mongo:ready() andalso
-                (case geo_store:touch_room(Cell) of
+                (case geo_store:touch_room(Id, 7) of
                     {ok, _} -> true;
                     {error, _} -> false
                 end)
@@ -308,8 +304,8 @@ degraded_group(_Config) ->
         application:stop(geo_service),
         start_app("127.0.0.1:1", "", ""),
         true = is_pid(whereis(geo_service_sup)),
-        {ok, Cell} = geo_cell:parse_cell(7, <<"s000002">>),
-        {Micros, Result} = timer:tc(fun() -> geo_store:touch_room(Cell) end),
+        Id = geo_test_rooms:id(<<"s000002">>),
+        {Micros, Result} = timer:tc(fun() -> geo_store:touch_room(Id, 7) end),
         {error, mongo_unavailable} = Result,
         true = Micros < 4000000,
         false = geo_mongo:ready(),
@@ -488,6 +484,7 @@ start_app(Hosts, User, Password) ->
             {mongo_tls_ca_file, ""},
             {mongo_pool_size, ""},
             {jwt_secret, "ct-jwt-secret-0123456789-abcdefghijklmnop"},
+            {room_name_secret, geo_test_rooms:key_string()},
             {xmpp_domain, "chaterl.localhost"},
             {xmpp_room_owner, "nearby-rooms"},
             {mim_admin_url, "http://127.0.0.1:1/api/graphql"},
@@ -536,6 +533,10 @@ run_command(Command) ->
         #{},
         10000
     ).
+
+count_where(Query) ->
+    {true, #{<<"n">> := N}} = run_command(#{<<"count">> => <<"rooms">>, <<"query">> => Query}),
+    N.
 
 count_rooms(Id) ->
     {true, #{<<"n">> := N}} = run_command(#{

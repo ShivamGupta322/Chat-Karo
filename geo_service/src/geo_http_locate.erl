@@ -14,6 +14,9 @@
 %% propagate so that it answers 400/408/413, and those carry no body. There is no terminate/3
 %% on purpose (Cowboy would pass it {crash, Class, Reason}).
 %%
+%% The room name is opaque (ADR-023): HMAC of the cell under the room-name key, computed by
+%% geo_room_name; the rooms document holds only that name and the precision.
+%%
 %% After the rooms document is bumped, geo_room_access:assign/3 makes the caller a member of the
 %% cell's (members-only) room under an 8 s deadline, still inside the try (ADR-020), and revokes
 %% the previous cell room's membership, best effort (ADR-021): 200 only after membership;
@@ -37,6 +40,7 @@
     muc_domain := binary(),
     xmpp_domain := binary(),
     room_owner := binary(),
+    room_name_key := binary(),
     admin := geo_xmpp_admin:admin()
 }.
 -type sub() :: <<_:264>>.
@@ -109,19 +113,21 @@ read(Sub, Req0, Cfg) ->
 %% The reply is the last expression of the try, so a failure inside the reply cannot lead to
 %% a second reply.
 -spec guarded(sub(), map(), cowboy_req:req(), cfg()) -> cowboy_req:req().
-guarded(Sub, Body, Req, #{muc_domain := MucDomain} = Cfg) ->
+guarded(Sub, Body, Req, #{muc_domain := MucDomain, room_name_key := NameKey} = Cfg) ->
     try
         case geo_locate:cell_for(Body) of
             {ok, Cell, Range} ->
-                case geo_store:touch_room(Cell) of
+                %% The name is computed once; the store, the grant and the reply all use it.
+                RoomId = geo_room_name:room_id(NameKey, Cell),
+                case geo_store:touch_room(RoomId, maps:get(precision, Cell)) of
                     %% Created and updated answer identically (no activity oracle). Any other
                     %% value is an unexpected state and goes to the catch.
                     {ok, Outcome} when Outcome =:= created; Outcome =:= updated ->
-                        RoomJid = geo_cell:room_jid(Cell, MucDomain),
+                        RoomJid = <<RoomId/binary, "@", MucDomain/binary>>,
                         case geo_room_access:assign(access_ctx(Cfg), RoomJid, user_jid(Sub, Cfg)) of
                             ok ->
                                 geo_http_reply:json_ordered(
-                                    200, geo_locate:response(Cell, Range, MucDomain), Req
+                                    200, geo_locate:response(Cell, Range, RoomJid), Req
                                 );
                             {error, unavailable} ->
                                 unavailable(Req);

@@ -2,6 +2,9 @@
 -behaviour(application).
 
 -export([start/2, stop/1]).
+-ifdef(TEST).
+-export([secrets/2]).
+-endif.
 
 -spec start(application:start_type(), term()) -> {ok, pid()} | {error, term()}.
 start(_Type, _Args) ->
@@ -35,10 +38,14 @@ stop(_State) ->
     geo_log_redact:uninstall().
 
 %% The mongo password, the MongooseIM admin password (and its base64 form in the Basic header)
-%% and the JWT secret. Run-time secrets (XMPP passwords, tokens) are caught by patterns.
+%% the JWT secret and the room-name key (ADR-023). Run-time secrets (XMPP passwords, tokens) are caught by patterns.
 -spec secrets(geo_config:mongo(), geo_config:session_cfg()) -> [binary()].
-secrets(Mongo, #{jwt_secret := JwtSecret, admin := #{password := AdminPassword, basic_b64 := Basic}}) ->
-    mongo_secrets(Mongo) ++ [AdminPassword, Basic, JwtSecret].
+secrets(Mongo, #{
+    jwt_secret := JwtSecret,
+    room_name_key := RoomKey,
+    admin := #{password := AdminPassword, basic_b64 := Basic}
+}) ->
+    mongo_secrets(Mongo) ++ [AdminPassword, Basic, JwtSecret, RoomKey].
 
 -spec mongo_secrets(geo_config:mongo()) -> [binary()].
 mongo_secrets(#{auth := #{password := Password}}) -> [Password];
