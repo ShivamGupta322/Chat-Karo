@@ -14,7 +14,7 @@ export const DEV_LOCATION_TEXT = {
 
 export const DEV_MAP_TEXT = {
   label: 'Test location map',
-  hint: 'Click the map to move to that area. The shaded square is the whole area, not an exact spot. Keyboard users: use the test spots and fields above (arrow keys pan the map, plus and minus zoom).',
+  hint: "Click the map to walk there. Nearby moves you once you're about 25 m into a new area for 10 seconds. The shaded square is your current area, not an exact spot. Keyboard users: use the test spots and fields above (arrow keys pan the map, plus and minus zoom).",
   loading: 'Loading map…',
   failed: "The map couldn't load. Use the test spots above.",
   noTiles: 'Set VITE_MAP_TILE_URL in .env to show a map here.',

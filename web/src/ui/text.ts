@@ -148,6 +148,8 @@ export const AREA_TEXT = {
   unsupported: "This browser can't share your location, so we can't find people nearby.",
   insecure: 'Location only works on a secure (https) page.',
   tryAgain: 'Try location again',
+  movingInto: (label: string): string => `Moving into ${label}…`,
+  entered: (label: string): string => `You entered ${label}.`,
   moved: 'You seem to have moved.',
   switchArea: 'Switch to my new area',
   joining: (label: string): string => `Joining ${label}…`,

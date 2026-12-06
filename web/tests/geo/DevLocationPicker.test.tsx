@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevLocationPicker } from '../../src/geo/DevLocationPicker';
+import { DWELL_MS } from '../../src/geo/hysteresis';
 import { DEV_MAP_TEXT } from '../../src/geo/devLocationText';
 import { useArea } from '../../src/geo/useArea';
 import { createFakeGeolocation, installGeo, uninstallGeo } from '../helpers/fakeGeolocation';
@@ -42,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   uninstallGeo();
+  vi.useRealTimers();
 });
 
 function Harness({ mapTileUrl = null }: { mapTileUrl?: string | null }): React.JSX.Element {
@@ -138,7 +140,19 @@ describe('DevLocationPicker', () => {
     expect(screen.getByLabelText('Latitude')).toHaveFocus();
     await user.keyboard('51.5074');
     await user.tab();
-    await user.keyboard('-0.1278{Enter}');
+    await user.keyboard('-0.1278');
+    // Submit with fake timers in place: userEvent itself needs real ones.
+    vi.useFakeTimers();
+    act(() => {
+      const form = screen.getByLabelText('Longitude').closest('form');
+      if (form === null) throw new Error('no form');
+      fireEvent.submit(form);
+    });
+    // A second pick is a candidate until it has held for the dwell (ADR-024).
+    expect(areaText()).toBe('u4pruye');
+    act(() => {
+      vi.advanceTimersByTime(DWELL_MS);
+    });
     expect(areaText()).toBe('gcpvj0d');
   });
 

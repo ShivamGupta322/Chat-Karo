@@ -76,8 +76,12 @@ In production a reverse proxy (Caddy or nginx) terminates TLS and routes `/api` 
 4. The client validates the answer (shape `r_` + 26 base32 characters `@<muc domain>`, ADR-023) and joins `room_jid/nick` through `useAreaRoom` (it never creates a room; a join refused with `registration-required`/`not-allowed` locates once more and rejoins once, then offers "Try again": `useAccessRecovery`, ADR-020); it leaves the old room only after the new assignment has arrived. On failure or location loss it leaves and shows why (retry button, automatic backoff).
 
 ### Moving
-Client-side `geo/` applies hysteresis: it only calls `/api/locate` when the device is ≥ a margin inside
-a different cell (or every N minutes as a heartbeat). Server rate-limits regardless.
+Client-side `geo/` applies hysteresis (ADR-024): the first device fix, the first dev pick and "Use my real location" switch
+at once. After that, `/api/locate` is called only when a fix is at least a margin outside the committed cell
+(`max(25 m, min(accuracy, 100 m))`) and its cell stays the candidate for 10 s; a different candidate restarts the dwell, and
+fixes with accuracy above 1000 m never switch by themselves (they offer "Switch to my new area"). The panel says
+"Moving into Area X…" during the dwell and "You entered Area X." for 10 s after the switch. A heartbeat locate is deferred
+to slice 4c. The server rate-limits regardless (slice 4b).
 
 ### Messaging
 Pure XMPP: `groupchat` messages to the room JID; MongooseIM fans out. History via MAM (MUC archive),
@@ -273,11 +277,12 @@ web/src/
 │                mam.ts (MAM history query builder + result/fin parsers, pure)
 ├── geo/         geohash.ts (own encoder, no ngeohash), cell.ts (cellFor, cellCentre),
 │                roomAssigner.ts (asks /api/locate for the room of a cell; framework-free), RoomAssignment.tsx (provider + useRoomAssignment),
-│                useLocation.ts (watchPosition + Permissions API, cell-only state), useArea.ts (device cell + dev spot),
+│                useLocation.ts (watchPosition + Permissions API; state is a FixAssessment: cell + flags, never a point), useArea.ts (device cell + dev spot,
+│                margin and dwell), hysteresis.ts (pure geometry, constants), useEnteredNotice.ts ("You entered" from the assignment),
 │                DevLocationPicker.tsx (dev only), DevMap.tsx (dev only, lazy, the only Leaflet importer; shades the whole
 │                cell, never the clicked point), DevMapBoundary.tsx (error boundary), decodeGeohashBounds/wrapLng in
 │                geohash.ts, index.ts (the only public entry; coordinates never leave geo/;
-│                hysteresis arrives in Phase 4)
+│                hysteresis: ADR-024)
 ├── api/         the only place that makes network requests (a leaf: imports nothing from the rest of src/; lint-enforced):
 │                http.ts (createHttp: the only fetch caller, timeout/abort, never throws), session.ts (create / renew,
 │                response validation), tokenManager.ts (memory-only JWT, renew at 80%, getToken / withToken),
@@ -292,7 +297,7 @@ web/src/
 └── pages/       Welcome (new / returning / connecting), Chat
 ```
 
-State flow: `useLocation` → `useArea` (committed Cell) → `roomAssigner` → `POST /api/locate` (cell centre) → validated `room_jid` →
+State flow: `useLocation` (assesses each fix against the committed cell) → `useArea` (committed Cell, margin + dwell) → `roomAssigner` → `POST /api/locate` (cell centre) → validated `room_jid` →
 `useAreaRoom` leave/join → stanzas → stores. WebSocket and EventSource exist only in `xmpp/strophe/` (lint-enforced).
 
 ## Security

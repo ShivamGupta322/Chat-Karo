@@ -12,20 +12,25 @@ const ASSIGNED: RoomAssignment = {
   cell: CELL,
   room: { jid: 'r_nbb4vyrjjtcyurctiqll4i5p6l@muc.chaterl.localhost', cell: 'u4pruyd' },
 };
-const LOCATED: AreaState = { status: 'located', cell: CELL, source: 'device', moved: false };
+const LOCATED: AreaState = { status: 'located', cell: CELL, source: 'device', pending: null, moved: false };
 
 function panel(
   area: AreaState,
-  extra: { devHint?: boolean; assignment?: RoomAssignment } = {},
+  extra: { devHint?: boolean; assignment?: RoomAssignment; entered?: string | null } = {},
 ) {
   const onShare = vi.fn();
   const onSwitchArea = vi.fn();
   const onRetryAssign = vi.fn();
-  const { assignment = area.status === 'located' ? ASSIGNED : { status: 'none', room: null }, ...rest } = extra;
+  const {
+    assignment = area.status === 'located' ? ASSIGNED : { status: 'none', room: null },
+    entered = null,
+    ...rest
+  } = extra;
   render(
     <AreaPanel
       area={area}
       assignment={assignment}
+      entered={entered}
       onShare={onShare}
       onSwitchArea={onSwitchArea}
       onRetryAssign={onRetryAssign}
@@ -46,7 +51,7 @@ describe('AreaPanel', () => {
     [{ status: 'unsupported' }, AREA_TEXT.unsupported, null],
     [{ status: 'insecure-context' }, AREA_TEXT.insecure, null],
     [
-      { status: 'located', cell: CELL, source: 'device', moved: true },
+      { status: 'located', cell: CELL, source: 'device', pending: null, moved: true },
       AREA_TEXT.moved,
       AREA_TEXT.switchArea,
     ],
@@ -87,14 +92,14 @@ describe('AreaPanel', () => {
   });
 
   it('shows the area code for a located device area, without a test badge', () => {
-    panel({ status: 'located', cell: CELL, source: 'device', moved: false });
+    panel({ status: 'located', cell: CELL, source: 'device', pending: null, moved: false });
     expect(screen.getByText('Area u4pruyd')).toBeInTheDocument();
     expect(screen.queryByText(AREA_TEXT.testSpotBadge)).toBeNull();
     expect(screen.queryAllByRole('button')).toHaveLength(0);
   });
 
   it('badges a test spot', () => {
-    panel({ status: 'located', cell: CELL, source: 'dev-pin', moved: false });
+    panel({ status: 'located', cell: CELL, source: 'dev-pin', pending: null, moved: false });
     expect(screen.getByText('Area u4pruyd')).toBeInTheDocument();
     expect(screen.getByText(AREA_TEXT.testSpotBadge)).toBeInTheDocument();
   });
@@ -112,6 +117,7 @@ describe('AreaPanel', () => {
       status: 'located',
       cell: CELL,
       source: 'device',
+      pending: null,
       moved: true,
     });
     await user.click(screen.getByRole('button', { name: AREA_TEXT.switchArea }));
@@ -130,6 +136,7 @@ describe('AreaPanel', () => {
             setArea({ status: 'requesting' });
           }}
           assignment={{ status: 'none', room: null }}
+          entered={null}
           onSwitchArea={() => undefined}
           onRetryAssign={() => undefined}
         />
@@ -154,6 +161,7 @@ describe('AreaPanel', () => {
             setArea({ status: 'denied' });
           }}
           assignment={{ status: 'none', room: null }}
+          entered={null}
           onSwitchArea={() => undefined}
           onRetryAssign={() => undefined}
         />
@@ -218,6 +226,7 @@ describe('AreaPanel', () => {
           <AreaPanel
             area={LOCATED}
             assignment={assignment}
+            entered={null}
             onShare={() => undefined}
             onSwitchArea={() => undefined}
             onRetryAssign={() => {
@@ -241,8 +250,50 @@ describe('AreaPanel', () => {
     });
   });
 
+  describe('movement (ADR-024)', () => {
+    const PENDING = { precision: 7, geohash: 'u4pruye' } as const;
+
+    it('shows "Moving into" the pending area, inside the status region, with no button', () => {
+      panel({ ...LOCATED, pending: PENDING });
+      expect(screen.getByRole('status')).toHaveTextContent('Moving into Area u4pruye…');
+      expect(screen.queryAllByRole('button')).toHaveLength(0);
+    });
+
+    it('shows "You entered" the area, inside the status region, with no button', () => {
+      panel(LOCATED, { entered: 'u4pruye' });
+      expect(screen.getByRole('status')).toHaveTextContent('You entered Area u4pruye.');
+      expect(screen.queryAllByRole('button')).toHaveLength(0);
+    });
+
+    it('a coarse fix keeps the prompt with its button', () => {
+      panel({ ...LOCATED, moved: true });
+      expect(screen.getByRole('status')).toHaveTextContent(AREA_TEXT.moved);
+      expect(screen.getByRole('button', { name: AREA_TEXT.switchArea })).toBeInTheDocument();
+    });
+
+    it('pending beats entered, and entered beats moved', () => {
+      panel({ ...LOCATED, pending: PENDING, moved: true }, { entered: 'u4pruyf' });
+      expect(screen.getByRole('status')).toHaveTextContent('Moving into Area u4pruye…');
+      expect(screen.getByRole('status')).not.toHaveTextContent('You entered');
+    });
+
+    it('entered beats moved', () => {
+      panel({ ...LOCATED, moved: true }, { entered: 'u4pruye' });
+      expect(screen.getByRole('status')).toHaveTextContent('You entered Area u4pruye.');
+      expect(screen.queryAllByRole('button')).toHaveLength(0);
+    });
+
+    it('assigning and failure beat pending and entered', () => {
+      panel(
+        { ...LOCATED, pending: PENDING },
+        { entered: 'u4pruye', assignment: { status: 'assigning', cell: CELL, room: null } },
+      );
+      expect(screen.getByRole('status')).toHaveTextContent('Finding the chat for Area u4pruyd…');
+    });
+  });
+
   it('never renders an address or room name', () => {
-    panel({ status: 'located', cell: CELL, source: 'dev-pin', moved: true });
+    panel({ status: 'located', cell: CELL, source: 'dev-pin', pending: null, moved: true });
     expect(document.body.textContent).not.toContain('@muc');
     expect(document.body.textContent).not.toMatch(/r_[a-z2-7]{26}/);
   });

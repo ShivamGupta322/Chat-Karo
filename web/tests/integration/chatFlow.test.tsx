@@ -15,6 +15,7 @@ import {
 import { createLocateApi } from '../../src/api/locate';
 import { App } from '../../src/App';
 import { RoomAssignerProvider, createRoomAssigner } from '../../src/geo';
+import { DWELL_MS } from '../../src/geo/hysteresis';
 import { initialIdentityState, useIdentityStore } from '../../src/state/identity';
 import { IdentityProvider } from '../../src/state/IdentityProvider';
 import { createIdentityController } from '../../src/state/identityController';
@@ -52,6 +53,8 @@ const groupchat = (
 
 const CELL_ROOM_B = 'r_jamvwvbtr7auaq5khghvmatyiy@muc.chaterl.localhost';
 const SPOT_A = { lat: 57.64911, lng: 10.40744 };
+const SPOT_B = { lat: 57.64911, lng: 10.4087 };
+const NEAR_EDGE = { lat: 57.64911, lng: 10.40834 }; // about 10 m past u4pruyd's east edge
 const MUC = 'muc.chaterl.localhost';
 // What the browser must send: the centre of each cell (hard-coded geo_service values), never the raw spot.
 const BODY_A = '{"lat":57.64869689941406,"lng":10.407485961914062}';
@@ -695,6 +698,18 @@ describe('chat flow', () => {
       });
       await settle();
     };
+    /** A later pick has to stay beyond the margin for the dwell (ADR-024) before it switches. */
+    const pickAfterDwell = async (name: string): Promise<void> => {
+      vi.useFakeTimers();
+      act(() => {
+        screen.getByRole('button', { name }).click();
+      });
+      act(() => {
+        vi.advanceTimersByTime(DWELL_MS);
+      });
+      vi.useRealTimers();
+      await settle();
+    };
     const pickSpotB = (): Promise<void> => pick('Test spot B (next to A)');
     const recent = (): string => new Date(Date.now() - 3_600_000).toISOString();
     const rsmFin = (complete: boolean, first: string, last: string): Element =>
@@ -1069,6 +1084,74 @@ describe('chat flow', () => {
         expect(locateRequests(requests)).toHaveLength(2);
       }, 20_000);
 
+      it('a device fix in the next cell waits out the dwell, locates once with the cell centre, then says "You entered"', async () => {
+        const gate = deferred<HttpResponseLike>();
+        const { t, requests } = mountApp({
+          stored: true,
+          routes: { [LOCATE_URL]: (req) => (req.body === BODY_B ? gate.promise : locateAnswer(req)) },
+        });
+        await signInAndJoin(t);
+        expect(locateRequests(requests)).toHaveLength(1);
+        const status = (): HTMLElement => within(area('Your area')).getByRole('status');
+
+        vi.useFakeTimers();
+        act(() => {
+          geo.emit(SPOT_B.lat, SPOT_B.lng, 0);
+        });
+        await settle();
+        expect(status()).toHaveTextContent('Moving into Area u4pruye…');
+        act(() => {
+          vi.advanceTimersByTime(DWELL_MS - 1);
+        });
+        await settle();
+        expect(locateRequests(requests)).toHaveLength(1);
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+        await settle();
+        expect(locateRequests(requests)).toHaveLength(2);
+        act(() => {
+          t.pushStanza(presence('alice', ['321'], 'unavailable', CELL_ROOM));
+        });
+        expect(screen.getByText(AREA_TEXT.moving)).toHaveAttribute('role', 'status');
+        gate.resolve(locateAnswer({ url: LOCATE_URL, body: BODY_B, headers: {}, signal: undefined }));
+        await settle();
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`, `${CELL_ROOM_B}/alice`]);
+        act(() => {
+          t.pushStanza(presence('alice', ['110'], undefined, CELL_ROOM_B));
+        });
+        expect(status()).toHaveTextContent('You entered Area u4pruye.');
+        expect(screen.queryByRole('button', { name: AREA_TEXT.rejoin })).toBeNull();
+
+        act(() => {
+          vi.advanceTimersByTime(10_000);
+        });
+        expect(status()).toHaveTextContent('');
+        vi.useRealTimers();
+        // Only the two cell centres ever went out; the raw spots and the accuracy never did.
+        expect(locateRequests(requests).map((r) => r.body)).toEqual([BODY_A, BODY_B]);
+        expect(JSON.stringify(requests.map((r) => r.body))).not.toMatch(/57\.64911|10\.4087\b|accuracy/);
+      }, 30_000);
+
+      it('a device fix only 10 m past the edge never moves the room', async () => {
+        const { t, requests } = mountApp({ stored: true });
+        await signInAndJoin(t);
+        vi.useFakeTimers();
+        act(() => {
+          geo.emit(NEAR_EDGE.lat, NEAR_EDGE.lng, 0);
+        });
+        act(() => {
+          vi.advanceTimersByTime(30_000);
+        });
+        vi.useRealTimers();
+        await settle();
+        expect(locateRequests(requests)).toHaveLength(1);
+        expect(within(area('Your area')).getByRole('status')).toHaveTextContent('');
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+      }, 20_000);
+
       it('a removal while settled says it, offers a keyboard-reachable "Join again", locates nothing by itself, and recovers once on a refused rejoin', async () => {
         const { t, requests, timers } = mountApp({ stored: true });
         const user = userEvent.setup({ delay: null });
@@ -1120,7 +1203,7 @@ describe('chat flow', () => {
         });
         await signInAndJoin(t);
         await pickSpotB();
-        await pick('Test spot C (far away)');
+        await pickAfterDwell('Test spot C (far away)');
         const all = locateRequests(requests);
         expect(all.map((r) => r.body)).toEqual([BODY_A, BODY_B, BODY_C]);
         expect(all[1]?.signal?.aborted).toBe(true);
@@ -1274,7 +1357,7 @@ describe('chat flow', () => {
         const { t, requests } = mountApp({ stored: true });
         await signInAndJoin(t);
         await pickSpotB();
-        await pick('Test spot C (far away)');
+        await pickAfterDwell('Test spot C (far away)');
 
         const bodies = locateRequests(requests).map((r) => r.body);
         expect(bodies).toEqual([BODY_A, BODY_B, BODY_C]);

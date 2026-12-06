@@ -8,6 +8,7 @@ import {
   useLocation,
   type LocationDeps,
 } from '../../src/geo/useLocation';
+import type { Cell } from '../../src/geo/cell';
 import {
   createFakeGeolocation,
   createFakePermissions,
@@ -104,7 +105,7 @@ describe('useLocation', () => {
     });
     expect(result.current.state).toEqual({
       status: 'watching',
-      cell: { precision: 7, geohash: 'u4pruyd' },
+      fix: { cell: { precision: 7, geohash: 'u4pruyd' }, beyond: true, coarse: false },
     });
   });
 
@@ -334,6 +335,97 @@ describe('useLocation', () => {
       geo.emit(57.64911, 10.4087);
     });
     expect(result.current.state).not.toBe(first);
+  });
+
+  it('a fix carries an assessment against the committed cell, read inside the callback', () => {
+    const geo = createFakeGeolocation();
+    let committed: Cell | null = null;
+    let reads = 0;
+    const { result } = renderHook(() =>
+      useLocation(7, deps(geo), () => {
+        reads += 1;
+        return committed;
+      }),
+    );
+    act(() => {
+      result.current.start();
+    });
+    expect(reads).toBe(0);
+    act(() => {
+      geo.emit(57.64911, 10.4087); // spot B, nothing committed
+    });
+    expect(reads).toBe(1);
+    expect(result.current.state).toEqual({
+      status: 'watching',
+      fix: { cell: { precision: 7, geohash: 'u4pruye' }, beyond: true, coarse: false },
+    });
+    committed = { precision: 7, geohash: 'u4pruyd' };
+    act(() => {
+      geo.emit(57.64911, 10.4087, 0); // 31 m past u4pruyd with accuracy 0: beyond
+    });
+    expect(reads).toBe(2);
+    expect(result.current.state).toMatchObject({ fix: { beyond: true } });
+    act(() => {
+      geo.emit(57.64911, 10.4087, 60); // same cell, margin 60 m: no longer beyond
+    });
+    expect(result.current.state).toMatchObject({ fix: { beyond: false, coarse: false } });
+    act(() => {
+      geo.emit(57.64911, 10.4087, 2000);
+    });
+    expect(result.current.state).toMatchObject({ fix: { beyond: false, coarse: true } });
+  });
+
+  it('same cell with a changed flag is a new state; the same flags keep the same object', () => {
+    const geo = createFakeGeolocation();
+    const committed: Cell = { precision: 7, geohash: 'u4pruyd' };
+    const { result } = renderHook(() => useLocation(7, deps(geo), () => committed));
+    act(() => {
+      result.current.start();
+    });
+    act(() => {
+      geo.emit(57.64911, 10.4087, 0); // beyond
+    });
+    const first = result.current.state;
+    act(() => {
+      geo.emit(57.64911, 10.4087, 0);
+    });
+    expect(result.current.state).toBe(first);
+    act(() => {
+      geo.emit(57.64911, 10.4087, 60); // same geohash, beyond flips
+    });
+    expect(result.current.state).not.toBe(first);
+    const second = result.current.state;
+    act(() => {
+      geo.emit(57.64911, 10.4087, 80);
+    });
+    expect(result.current.state).toBe(second);
+  });
+
+  it('reduceLocation dedupes on geohash, beyond and coarse together', () => {
+    const cell: Cell = { precision: 7, geohash: 'u4pruye' };
+    const s = reduceLocation(
+      { status: 'requesting' },
+      { type: 'fix', fix: { cell, beyond: false, coarse: false } },
+    );
+    expect(reduceLocation(s, { type: 'fix', fix: { cell, beyond: false, coarse: false } })).toBe(s);
+    expect(reduceLocation(s, { type: 'fix', fix: { cell, beyond: true, coarse: false } })).not.toBe(s);
+    expect(reduceLocation(s, { type: 'fix', fix: { cell, beyond: false, coarse: true } })).not.toBe(s);
+  });
+
+  it('never holds the emitted latitude, longitude or accuracy in its state', () => {
+    const geo = createFakeGeolocation();
+    const { result } = renderHook(() => useLocation(7, deps(geo)));
+    act(() => {
+      result.current.start();
+    });
+    act(() => {
+      geo.emit(57.64911, 10.40744, 37.123);
+    });
+    const json = JSON.stringify(result.current.state);
+    expect(json).not.toContain('57.649');
+    expect(json).not.toContain('10.407');
+    expect(json).not.toContain('37.123');
+    expect(json).not.toMatch(/accuracy|latitude|longitude|lat|lng/i);
   });
 
   it('never holds a coordinate or an error detail in its state', () => {

@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { StrictMode, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useArea } from '../../src/geo/useArea';
 import { createFakeGeolocation, installGeo, uninstallGeo, type FakeGeolocation } from '../helpers/fakeGeolocation';
 
@@ -7,16 +8,25 @@ const A = { lat: 57.64911, lng: 10.40744 }; // u4pruyd
 const A_SAME_CELL = { lat: 57.6492, lng: 10.4075 }; // u4pruyd
 const B = { lat: 57.64911, lng: 10.4087 }; // u4pruye
 const C = { lat: 51.5074, lng: -0.1278 }; // gcpvj0d
+const NEAR_EDGE = { lat: 57.64911, lng: 10.40834 }; // u4pruye, about 10 m past u4pruyd's east edge
 
 let geo: FakeGeolocation;
 
+function advance(ms: number): void {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
 beforeEach(() => {
+  vi.useFakeTimers();
   geo = createFakeGeolocation();
   installGeo({ geolocation: geo, permissions: null, secure: true });
 });
 
 afterEach(() => {
   uninstallGeo();
+  vi.useRealTimers();
 });
 
 function mountLocated(): ReturnType<typeof renderHook<ReturnType<typeof useArea>, unknown>> {
@@ -45,11 +55,12 @@ describe('useArea', () => {
       status: 'located',
       cell: { precision: 7, geohash: 'u4pruyd' },
       source: 'device',
+      pending: null,
       moved: false,
     });
   });
 
-  it('a fix in another cell only flags moved; commitMove then switches', () => {
+  it('a fix 31 m past the edge shows pending, switches after exactly 10 s and then clears pending', () => {
     const { result } = mountLocated();
     act(() => {
       geo.emit(B.lat, B.lng);
@@ -58,8 +69,116 @@ describe('useArea', () => {
       status: 'located',
       cell: { precision: 7, geohash: 'u4pruyd' },
       source: 'device',
+      pending: { precision: 7, geohash: 'u4pruye' },
+      moved: false,
+    });
+    advance(9_999);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' } });
+    advance(1);
+    expect(result.current.state).toEqual({
+      status: 'located',
+      cell: { precision: 7, geohash: 'u4pruye' },
+      source: 'device',
+      pending: null,
+      moved: false,
+    });
+  });
+
+  it('a fix only 10 m past the edge never becomes pending', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(NEAR_EDGE.lat, NEAR_EDGE.lng);
+    });
+    expect(result.current.state).toMatchObject({ pending: null });
+    advance(30_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' }, pending: null });
+  });
+
+  it('a fix with a large accuracy needs a larger margin', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng, 60); // 31 m past, margin 60 m
+    });
+    expect(result.current.state).toMatchObject({ pending: null });
+    advance(30_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' } });
+  });
+
+  it('going back into the committed cell during the dwell clears pending and never commits', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng);
+    });
+    advance(5_000);
+    act(() => {
+      geo.emit(A.lat, A.lng);
+    });
+    expect(result.current.state).toMatchObject({ pending: null });
+    advance(30_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' }, pending: null });
+  });
+
+  it('a different candidate restarts the dwell: B then C at 5 s commits C at 15 s, never B', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng);
+    });
+    advance(5_000);
+    act(() => {
+      geo.emit(C.lat, C.lng);
+    });
+    expect(result.current.state).toMatchObject({ pending: { geohash: 'gcpvj0d' } });
+    advance(9_999);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' } });
+    advance(1);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'gcpvj0d' }, pending: null });
+  });
+
+  it('the same candidate seen again keeps the original timer: B at 0 and 5 s commits at 10 s', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng);
+    });
+    advance(5_000);
+    act(() => {
+      geo.emit(B.lat, B.lng + 0.00001, 5);
+    });
+    expect(result.current.state).toMatchObject({ pending: { geohash: 'u4pruye' } });
+    advance(4_999);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' } });
+    advance(1);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruye' }, pending: null });
+  });
+
+  it('a deeper fix in the candidate cell after a shallow one still becomes the candidate (flag dedupe)', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(NEAR_EDGE.lat, NEAR_EDGE.lng); // u4pruye, 10 m past: not beyond
+    });
+    expect(result.current.state).toMatchObject({ pending: null });
+    act(() => {
+      geo.emit(B.lat, B.lng); // same geohash, now 31 m past: beyond
+    });
+    expect(result.current.state).toMatchObject({ pending: { geohash: 'u4pruye' } });
+    advance(10_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruye' } });
+  });
+
+  it('a coarse fix elsewhere raises moved, no pending and no timer; commitMove switches', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng, 2000);
+    });
+    expect(result.current.state).toEqual({
+      status: 'located',
+      cell: { precision: 7, geohash: 'u4pruyd' },
+      source: 'device',
+      pending: null,
       moved: true,
     });
+    expect(vi.getTimerCount()).toBe(0);
+    advance(60_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' }, moved: true });
     act(() => {
       result.current.commitMove();
     });
@@ -67,8 +186,164 @@ describe('useArea', () => {
       status: 'located',
       cell: { precision: 7, geohash: 'u4pruye' },
       source: 'device',
+      pending: null,
       moved: false,
     });
+  });
+
+  it('denied during the dwell gives denied and leaves no timer', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng);
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => {
+      geo.fail(1);
+    });
+    expect(result.current.state).toEqual({ status: 'denied' });
+    expect(vi.getTimerCount()).toBe(0);
+    advance(30_000);
+    expect(result.current.state).toEqual({ status: 'denied' });
+  });
+
+  it('unmounting during the dwell leaves no timer', () => {
+    const { unmount } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng);
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('survives StrictMode: one candidate, one timer, one switch', () => {
+    const wrapper = ({ children }: { children: ReactNode }): React.JSX.Element => (
+      <StrictMode>{children}</StrictMode>
+    );
+    const { result, unmount } = renderHook(() => useArea(), { wrapper });
+    act(() => {
+      result.current.start();
+    });
+    act(() => {
+      geo.emit(A.lat, A.lng);
+    });
+    act(() => {
+      geo.emit(B.lat, B.lng);
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    advance(10_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruye' }, pending: null });
+    expect(vi.getTimerCount()).toBe(0);
+    unmount();
+  });
+
+  it('judges the next fix against the cell committed by the dwell, not the previous one', () => {
+    const { result } = mountLocated();
+    act(() => {
+      geo.emit(B.lat, B.lng);
+    });
+    advance(10_000);
+    // Back in A: 43 m past B's west edge, so a fresh candidate for u4pruyd.
+    act(() => {
+      geo.emit(A.lat, A.lng);
+    });
+    expect(result.current.state).toMatchObject({
+      cell: { geohash: 'u4pruye' },
+      pending: { geohash: 'u4pruyd' },
+    });
+  });
+
+  it('dev: the first pick is immediate; a second pick beyond the margin waits 10 s', () => {
+    const { result } = mountLocated();
+    act(() => {
+      result.current.dev.set(A);
+    });
+    expect(result.current.state).toMatchObject({
+      source: 'dev-pin',
+      cell: { geohash: 'u4pruyd' },
+      pending: null,
+    });
+    act(() => {
+      result.current.dev.set(B);
+    });
+    expect(result.current.state).toMatchObject({
+      cell: { geohash: 'u4pruyd' },
+      pending: { geohash: 'u4pruye' },
+    });
+    expect(result.current.dev.cell).toEqual({ precision: 7, geohash: 'u4pruyd' });
+    advance(9_999);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' } });
+    advance(1);
+    expect(result.current.state).toMatchObject({
+      source: 'dev-pin',
+      cell: { geohash: 'u4pruye' },
+      pending: null,
+    });
+    expect(result.current.dev.cell).toEqual({ precision: 7, geohash: 'u4pruye' });
+  });
+
+  it('dev: a pick 10 m past the edge does nothing, and a pick back inside cancels the dwell', () => {
+    const { result } = mountLocated();
+    act(() => {
+      result.current.dev.set(A);
+    });
+    act(() => {
+      result.current.dev.set(NEAR_EDGE);
+    });
+    expect(result.current.state).toMatchObject({ pending: null });
+    advance(30_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' }, pending: null });
+    act(() => {
+      result.current.dev.set(B);
+    });
+    advance(4_000);
+    act(() => {
+      result.current.dev.set(A);
+    });
+    expect(result.current.state).toMatchObject({ pending: null });
+    advance(30_000);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' } });
+  });
+
+  it('dev: B then C restarts the dwell; clear() during a dwell drops it and returns to the device cell at once', () => {
+    const { result } = mountLocated();
+    act(() => {
+      result.current.dev.set(A);
+    });
+    act(() => {
+      result.current.dev.set(B);
+    });
+    advance(5_000);
+    act(() => {
+      result.current.dev.set(C);
+    });
+    expect(result.current.state).toMatchObject({ pending: { geohash: 'gcpvj0d' } });
+    advance(9_999);
+    expect(result.current.state).toMatchObject({ cell: { geohash: 'u4pruyd' } });
+    act(() => {
+      result.current.dev.clear();
+    });
+    expect(result.current.state).toEqual({
+      status: 'located',
+      cell: { precision: 7, geohash: 'u4pruyd' },
+      source: 'device',
+      pending: null,
+      moved: false,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('after unmount no timer remains (dev dwell)', () => {
+    const { result, unmount } = mountLocated();
+    act(() => {
+      result.current.dev.set(A);
+    });
+    act(() => {
+      result.current.dev.set(B);
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('keeps the same state object across a same-cell device fix', () => {
@@ -80,14 +355,14 @@ describe('useArea', () => {
     expect(result.current.state).toBe(before);
   });
 
-  it('keeps the same state object when moved stays true across more fixes elsewhere', () => {
+  it('keeps the same state object when moved stays true across more coarse fixes elsewhere', () => {
     const { result } = mountLocated();
     act(() => {
-      geo.emit(B.lat, B.lng);
+      geo.emit(B.lat, B.lng, 2000);
     });
     const before = result.current.state;
     act(() => {
-      geo.emit(C.lat, C.lng);
+      geo.emit(C.lat, C.lng, 3000);
     });
     expect(result.current.state).toBe(before);
   });
@@ -103,6 +378,7 @@ describe('useArea', () => {
       status: 'located',
       cell: { precision: 7, geohash: 'u4pruye' },
       source: 'dev-pin',
+      pending: null,
       moved: false,
     });
     expect(result.current.dev.active).toBe(true);
@@ -149,6 +425,7 @@ describe('useArea', () => {
       status: 'located',
       cell: { precision: 7, geohash: 'u4pruye' },
       source: 'device',
+      pending: null,
       moved: false,
     });
   });

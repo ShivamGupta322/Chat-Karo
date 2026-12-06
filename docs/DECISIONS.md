@@ -429,7 +429,7 @@ the ≥ 1100 ms global throttle and one query per room are unchanged.
   the user's OK).
 
 ## ADR-013 — Temporary client-side cell assignment and location states
-**Status:** Accepted (Phase 2, slice 2c-1, 2026-11-19). A **temporary deviation from ADR-005** until Phase 3. **Partly superseded by ADR-019 (3e-3):** the client no longer assigns rooms (`roomJidForCell` deleted); section 2: the cell centre leaves `geo/` via `api/locate.ts`; section 3: the triggers now drive `/api/locate`; section 4: the controller consumes the server's `room_jid`. Sections 1 and 5-8 stand; "anyone can join any `g7_` room" is resolved by ADR-020 (3f-1; residuals listed there: after a MongooseIM restart disco lists stored room names, room disco#info shows the occupant count, and join errors reveal whether a room exists; slice 3g closes them). Builds on
+**Status:** Accepted (Phase 2, slice 2c-1, 2026-11-19). A **temporary deviation from ADR-005** until Phase 3. **Section 3 ("prompt only") superseded by ADR-024 (4a): later device fixes switch the room automatically after a margin and a dwell.** **Partly superseded by ADR-019 (3e-3):** the client no longer assigns rooms (`roomJidForCell` deleted); section 2: the cell centre leaves `geo/` via `api/locate.ts`; section 3: the triggers now drive `/api/locate`; section 4: the controller consumes the server's `room_jid`. Sections 1 and 5-8 stand; "anyone can join any `g7_` room" is resolved by ADR-020 (3f-1; residuals listed there: after a MongooseIM restart disco lists stored room names, room disco#info shows the occupant count, and join errors reveal whether a room exists; slice 3g closes them). Builds on
 ADR-001 (cells), ADR-008 (transport seam, instant rooms) and ADR-009 (tokens, plain-language text).
 **Context:** Phase 2 ends with "client-side geohash, join room, chat" before geo_service exists. ADR-005 says the server
 assigns rooms and coordinates are never stored; this slice has to compute the cell in the browser.
@@ -1055,7 +1055,7 @@ supervisor (one throwaway user, created and deleted; no credentials printed).
   identity-invalid (offer Start over, nothing wiped); renew 503, timeout or network error keeps XMPP and retries after
   max(retry-after, backoff 5 s up to 30 s), none while offline, retry on `online`. Fetch timeouts: `/api/session` 15 s, renew
   15 s, locate 10 s. After onboarding the 201 token is used; on reload the XMPP connect and the renew start in parallel.
-- **D3 Locate flow (confirmed by the user, 2026-11-21).** Send the CENTRE of the locally computed precision-7 cell, not the raw fix,
+- **D3 Locate flow (confirmed by the user, 2026-11-21; the browser hysteresis it promised landed in ADR-024, 4a).** Send the CENTRE of the locally computed precision-7 cell, not the raw fix,
   and omit `accuracy`; the server answer is identical and the raw fix never leaves the device. This amends the
   ADR-005 wording ("the client sends its cell centre", not its coordinates). Phase 4 still works: hysteresis runs in the
   browser on the raw fix, and the impossible-jump check uses cell centres; Phase 5 place matching can run client-side if
@@ -1653,3 +1653,93 @@ scratchpad files, never printed, deleted afterwards). Room names below are maske
   `g7_` and `Test spot A`; 1 hit for the `r_[a-z2-7]` regex.
 - AC17 cleanup: the 3 test rooms loaded through the owner and deleted, both test accounts removed, their profiles and the Mongo room
   documents deleted; `muc_room_aff` = the three lobby rows; `listUsers` = alice, bob, nearby-rooms and the owner's two own accounts.
+
+## ADR-024 — Client movement: hysteresis and automatic room switching
+**Status:** Accepted (Phase 4, slice 4a, 2026-12-06). Amends ADR-013 section 3 (the "prompt only" switch is superseded) and fills ADR-019 D3 ("hysteresis runs in the browser on the raw fix"). Web only: no geo_service, infra or MongooseIM change. Builds on ADR-014 (the dev map shades the whole cell, never the point), ADR-019 (locate sends the cell centre), ADR-021 (the 321 is part of moving) and ADR-023 (the notice names the assigned room's cell).
+**Context:** Until now the first device fix chose the room and every later fix in another cell only raised "You seem to have moved" with a "Switch to my new area" button. Phase 4 needs real movement: the room follows the person, but cell edges are ~82 m by ~152 m and GPS jitters by more than that, so switching on every cell change would flap join/leave at an edge. The decision must also keep the privacy rule that a fix's coordinates and accuracy never leave the `watchPosition` callback.
+
+**Decisions (user, 2026-12-06):**
+- **H1-A margin past the edge:** `max(25 m, min(accuracy, 100 m))`. Rejected: B fixed 25 m; C fixed 50 m (breaks the A to B dev flow, B is 31 m past the edge).
+- **H2-A dwell:** 10 s, restarting when the candidate cell changes (driving keeps the old room until you slow down; at most one automatic locate per 10 s). Rejected: B commit the latest candidate every 10 s; C 30 s.
+- **H3-A coarse fixes (accuracy above 1000 m) never switch by themselves;** they keep the old prompt and button. Rejected: B treat like any fix; C ignore with no prompt.
+- **H4-A dev-pin picks use the same hysteresis as a device fix with accuracy 0** (the phase demo runs the real code). Rejected: B immediate.
+- **N1-A "You entered Area X." in AreaPanel's existing `role="status"` line for 10 s.** Rejected: B a timeline notice (needs a room-store action; `state/` cannot import `geo/`); C until the next move.
+- **N2-A "Moving into Area X..." during the dwell.** Rejected: B silent.
+
+**Decisions (supervisor):**
+1. **Trigger on leaving the committed cell, not entering the new one.** A switch is a candidate only when the fix is at least the required margin outside the committed cell (distance from the point to the cell rectangle). "At least the margin inside a different cell" never settles when walking along the edge between two other cells, and gets worse at high latitude.
+2. **Pure geometry in `geo/hysteresis.ts`:** equirectangular distance, 111 194.93 m per degree (R = 6 371 008.8 m), under 0.5% error at these distances; longitude difference wrapped at +-180; `cos` taken at the nearest point's latitude (the point's latitude clamped to the cell's south and north); the result is never NaN.
+3. **Assessment happens inside the `watchPosition` callback.** Point and accuracy stay locals; state carries only a `FixAssessment` (`cell`, `beyond`, `coarse`). `useLocation` reads the committed cell through a getter (a ref `useArea` updates during render).
+4. **The dwell is a timer, not a fix count** (fixes are irregular; the dev pin gives one "fix" per click): one effect keyed on the candidate geohash; its cleanup is the restart; a fix for the same candidate keeps the timer.
+5. **Immediate, no hysteresis:** the first device fix, the first dev pick and "Use my real location" (`dev.clear`). Location lost: unchanged (the room is left). A transient error after a fix keeps the last cell (unchanged).
+6. **The locate path is unchanged:** committed cell, `useRoomAssignment`, assigner, one locate per commit, cell centre only (ADR-019 D3).
+7. **The notice comes from the assignment:** a new `assigned` whose `room.cell` differs from the previous `assigned`. It names the room actually given, never a candidate; the first assignment after `none` announces nothing; `failed` clears it and keeps the remembered cell.
+8. **Constants are module constants, not env:** `MIN_MARGIN_M = 25`, `MAX_MARGIN_M = 100`, `COARSE_ACCURACY_M = 1000`, `DWELL_MS = 10_000`, `ENTERED_NOTICE_MS = 10_000`.
+9. **`moved` and `commitMove` stay, for coarse fixes only.**
+
+**Verified facts:**
+1. `useLocation` used to turn each fix into a Cell and its reducer returned the same state when the geohash was unchanged; once a fix carries more than the geohash, the dedupe has to compare the extra fields (the reducer now compares geohash, `beyond` and `coarse`).
+2. `useArea` used to commit the first fix and afterwards only raise `moved`; dev picks set the dev cell at once.
+3. The assigner aborts the in-flight request on a new geohash and keeps the previous room while the new request runs; the same geohash does nothing. One commit is exactly one locate.
+4. The server revokes the old room after the new grant; the 321 shows as "Moving you to your new area's chat..." while assigning.
+5. Geometry: a precision-7 cell is 18 longitude bits by 17 latitude bits, so both sides are 0.001373291 degrees: about 82 m by 152 m at 57.65 N, and under 27 m wide above about 80 N. Test spot B (57.64911, 10.4087) is about 31.38 m east of u4pruyd's edge (edge 10.408172607421875; 0.000527393 deg x 111 194.93 m/deg x cos 57.649 deg), spot A is inside u4pruyd.
+6. W3C Geolocation: `coords.accuracy` is in metres (95% confidence) and always present. `WATCH_OPTIONS` stays `enableHighAccuracy: false`, `maximumAge: 60 s`. Fixes arrive irregularly; desktop IP fixes can be kilometres off (ADR-013 section 5).
+7. The client validates `room_jid` by shape and labels use `room.cell` (ADR-023 D7).
+8. Bundle baseline 275 032 B, ceiling 279 032 B (ADR-023).
+
+**Privacy:** a fix's latitude, longitude and accuracy exist only as locals in the `watchPosition` success callback, in `dev.set`, and as arguments to `assessFix` / `distanceOutsideM` / `requiredMarginM`. Nothing returns them: `FixAssessment` has exactly three keys (`cell`, `beyond`, `coarse`), and no React state, store, prop, event or log holds a point or an accuracy. Tests: `JSON.stringify` of the `useLocation` state and the `useArea` state never contains the emitted values; `assessFix` returns exactly three keys; the chat flow sends only the cell centres `[A, B]` in the locate bodies. The accuracy is never stored or logged either.
+
+**Residuals:**
+- More automatic locates until slice 4b adds the server rate limit and jump check; fine while the stack is localhost-only, do not deploy publicly between 4a and 4b.
+- A coarse fix never auto-switches (H3-A): an IP-located desktop keeps its first room until "Switch to my new area".
+- Browsers throttle timers in background tabs, so a switch can come late.
+- There is no heartbeat locate: a user who stays in one cell makes no locate after the first. Slice 4c's membership expiry has to treat occupants as active or add one.
+- Real-device walking and genuine coarse fixes cannot be exercised in the dev setup; they are covered by unit tests only.
+- A device candidate that later gets a less accurate fix in the same cell (a larger margin, so `beyond` turns false) cancels the
+  dwell, and the next good fix restarts it; a device whose accuracy swings may switch late. Intended conservatism.
+- A fix that arrives between the dwell's commit and the re-render is judged against the previous cell; at worst a candidate is
+  missed until the next fix.
+
+**Consequences:** `geo/hysteresis.ts` and `geo/useEnteredNotice.ts` are new; `useLocation`, `useArea`, `AreaPanel`, `Chat`, `text.ts` and the dev map hint changed; `roomAssigner`, `api/`, `state/` and `xmpp/` did not. New dependency: none. Bundle: see Live evidence; ceiling 279 032 B.
+
+### Live evidence (4a)
+**2026-12-06, in-app browser pane, `npm run dev`, all four services healthy (geo_service image from 3g; 4a changes no server code).
+The pane ran as a background page; actions were driven by in-page script, and every `/api/locate` call (with timestamp and body),
+WebSocket frame, console line and `role=status` change was recorded in the page, never printed raw:**
+- AC6 setup: two fresh identities (`walker_a`, `walker_b`) in two tabs at test spot A: each first pick committed immediately (one
+  `/api/locate` 200), both joined the same room, "People here · 2".
+- AC7 auto switch (tab A picks spot B, ≈ 31 m past u4pruyd's east edge): "Moving into Area u4pruye…" appeared at once; **0**
+  `/api/locate` in the first 9 s; exactly **one** `/api/locate` 200 at **10.0 s**; the 321 for the old room at 10.2 s; status sequence
+  "Finding the chat for Area u4pruye…" → "Moving you to your new area's chat…" → "Joining Area u4pruye…" → "You entered Area
+  u4pruye." (shown 10.2 s → 20.2 s, then cleared); one join presence; no "Join again" at any recorded change. Tab B showed
+  "walker_a left", "People here · 1".
+- AC8 hysteresis: tab A in u4pruye picked a typed point ≈ 10 m past its east edge (57.64911, 10.40971; edge 10.4095459): no pending
+  text and **0** locates over 30 s. Control: a typed point ≈ 57 m past (10.4105) showed "Moving into Area u4pruys…" at once.
+  (The first attempts at both typed points didn't register: the harness's form fill didn't reach React state; they were redone by
+  setting the controlled inputs properly, and the values were confirmed held before submitting.)
+- Tab A's `/api/locate` log in chronological order (corrected in round 2; the first write-up listed the fourth body as A by mistake):
+  1. A centre: first pick (AC6), committed u4pruyd.
+  2. B centre: AC7, committed u4pruye.
+  3. u4pruys centre: an accidental commit. A typed point 57 m past u4pruye's east edge started a dwell, and the gap between two
+     tool calls exceeded 10 s, so the switch genuinely committed (a test-timing artefact, not a bug).
+  4. B centre: the next step's "spot B" pick was, from u4pruys, a real move (≈ 50 m past u4pruys's west edge), so it committed 10 s
+     later and brought tab A back to **u4pruye**. Checked at the time: 4 locates in the log, the last one equal to B's centre.
+  5. C centre: AC9's second sequence below.
+  The AC11 outage requests (503 ×3, then A's centre 200) came after the AC10 scan, so they are not among these five.
+- AC9 cancel and restart, each sequence inside one in-page script, both starting from committed **u4pruye** (after locate 4):
+  - Out to the 57 m point ("Moving into Area u4pruys…"), then spot B (inside u4pruye) 1.5 s later → pending cleared, **0** locates
+    over 30 s (startArea and endArea both "Area u4pruye").
+  - Spot A ("Moving into Area u4pruyd…"), then spot C 3 s later ("Moving into Area gcpvj0d…") → exactly **one** locate (locate 5),
+    for C's centre, **10.0 s after the C pick**, none for A; the tab ended in Area gcpvj0d.
+- AC10 privacy: tab A's five locate bodies (list above) were exactly cell-centre strings (A, B, u4pruys, B, C; no raw spot value, no
+  typed value, no `accuracy`); **0** hits for `57\.6|10\.40|51\.50|-0\.12|\b(lat|lng|latitude|longitude|accuracy)\b` in 69 WebSocket frames and
+  in the console; localStorage held only `nearby.identity.v1.m4a` and `.m4b`; sessionStorage and cookies empty.
+- AC11 existing flows: with Mongo stopped, tab A picked spot A → "Moving into…", the commit at 10.1 s got 503 → "Nearby can't reach
+  your area chat right now. We'll keep trying."; after `start mongo` the client recovered by itself (503 ×3, then 200) and showed
+  "You entered Area u4pruyd.". "Use my real location" (no real location in the pane) → left the room, 0 locates, the normal
+  "Location is off…" text.
+- AC12 production build: JS 277 427 B (gzip 87 423 B), +2 395 B over the 275 032 B baseline, under the 279 032 B ceiling; 1 hit
+  each for `Moving into` and `You entered`; 0 for `Test spot A|Test locations|leaflet`.
+- AC13 cleanup: both identities removed with their profiles, the 4 opaque test rooms loaded through the owner and deleted, Mongo room
+  documents deleted; `muc_room_aff` = the three lobby rows; browser storage cleared.
+- Not checkable live (as planned): walking on a real device and coarse (> 1000 m) fixes; both are covered by unit tests.

@@ -183,6 +183,13 @@ describe('area and dev-location text', () => {
     );
   });
 
+  it('has the movement lines', () => {
+    expect(AREA_TEXT.movingInto('Area u4pruye')).toBe('Moving into Area u4pruye…');
+    expect(AREA_TEXT.entered('Area u4pruye')).toBe('You entered Area u4pruye.');
+    expect(AREA_TEXT.moved).toBe('You seem to have moved.');
+    expect(AREA_TEXT.switchArea).toBe('Switch to my new area');
+  });
+
   it('has the left-room line', () => {
     expect(AREA_TEXT.left).toBe('You left the room');
   });

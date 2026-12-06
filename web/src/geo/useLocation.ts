@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import { cellFor, type Cell, type CellPrecision } from './cell';
+import type { Cell, CellPrecision } from './cell';
+import { assessFix, type FixAssessment } from './hysteresis';
 
 export type LocationState =
   | { status: 'unsupported' }
@@ -7,7 +8,7 @@ export type LocationState =
   | { status: 'checking' }
   | { status: 'idle' }
   | { status: 'requesting' }
-  | { status: 'watching'; cell: Cell }
+  | { status: 'watching'; fix: FixAssessment }
   | { status: 'denied' }
   | { status: 'unavailable' }
   | { status: 'timeout' };
@@ -40,10 +41,10 @@ export const WATCH_OPTIONS: PositionOptions = {
 
 type PermissionValue = 'granted' | 'denied' | 'prompt';
 
-/** Events carry a Cell or a small code, never a position or an error object. */
+/** Events carry a FixAssessment (cell + flags) or a small code, never a position, accuracy or error object. */
 export type LocationEvent =
   | { type: 'start' }
-  | { type: 'fix'; cell: Cell }
+  | { type: 'fix'; fix: FixAssessment }
   | { type: 'error'; code: 1 | 2 | 3 }
   | { type: 'permission'; value: PermissionValue };
 
@@ -58,8 +59,16 @@ export function reduceLocation(state: LocationState, event: LocationEvent): Loca
     case 'start':
       return state.status === 'requesting' ? state : { status: 'requesting' };
     case 'fix':
-      if (state.status === 'watching' && state.cell.geohash === event.cell.geohash) return state;
-      return { status: 'watching', cell: event.cell };
+      // The flags matter as much as the cell: a deeper fix in the same candidate cell must still get through.
+      if (
+        state.status === 'watching' &&
+        state.fix.cell.geohash === event.fix.cell.geohash &&
+        state.fix.beyond === event.fix.beyond &&
+        state.fix.coarse === event.fix.coarse
+      ) {
+        return state;
+      }
+      return { status: 'watching', fix: event.fix };
     case 'error':
       if (state.status === 'watching') {
         // After a fix, only a revoked permission matters; transient errors keep the last cell.
@@ -90,12 +99,15 @@ function toCode(code: number): 1 | 2 | 3 {
 }
 
 /**
- * Watches the device position and exposes ONLY the cell it falls in. Coordinates exist as locals inside the
- * success callback and are converted immediately; nothing here logs, stores or keeps a position or an error.
+ * Watches the device position and exposes ONLY a FixAssessment: the cell it falls in plus whether it is clearly
+ * outside the committed cell and whether it is coarse (ADR-024). Latitude, longitude and accuracy exist as locals
+ * inside the success callback and are reduced at once; nothing here logs, stores or keeps a position, an
+ * accuracy or an error. `getCommitted` returns the cell the room was last switched for.
  */
 export function useLocation(
   precision: CellPrecision,
   deps?: LocationDeps,
+  getCommitted?: () => Cell | null,
 ): { state: LocationState; start: () => void } {
   const depsRef = useRef(deps);
   const [state, dispatch] = useReducer(
@@ -105,9 +117,11 @@ export function useLocation(
   );
   const stateRef = useRef(state);
   const startRef = useRef<() => void>(() => undefined);
+  const getCommittedRef = useRef(getCommitted);
 
   useEffect(() => {
     stateRef.current = state;
+    getCommittedRef.current = getCommitted;
   });
 
   useEffect(() => {
@@ -136,13 +150,18 @@ export function useLocation(
       watchId = geo.watchPosition(
         (pos) => {
           if (cancelled) return;
-          const res = cellFor(pos.coords.latitude, pos.coords.longitude, precision);
+          const res = assessFix(
+            { lat: pos.coords.latitude, lng: pos.coords.longitude },
+            pos.coords.accuracy,
+            getCommittedRef.current?.() ?? null,
+            precision,
+          );
           if (!res.ok) {
             fail(2);
             return;
           }
           hasFix = true;
-          dispatch({ type: 'fix', cell: res.cell });
+          dispatch({ type: 'fix', fix: res.fix });
         },
         (err) => {
           if (cancelled) return;

@@ -5,6 +5,8 @@ import { AREA_TEXT } from '../ui/text';
 export interface AreaPanelProps {
   area: AreaState;
   assignment: RoomAssignment;
+  /** The area code to announce as "You entered ...", or null (useEnteredNotice). */
+  entered: string | null;
   onShare: () => void;
   onSwitchArea: () => void;
   onRetryAssign: () => void;
@@ -38,6 +40,7 @@ function describe(
   area: AreaState,
   assignment: RoomAssignment,
   devHint: boolean,
+  entered: string | null,
 ): { text: string; action: Action } {
   switch (area.status) {
     case 'checking':
@@ -64,6 +67,15 @@ function describe(
       if (assignment.status === 'assigning') {
         return { text: AREA_TEXT.assigning(AREA_TEXT.areaLabel(area.cell.geohash)), action: null };
       }
+      if (area.pending !== null) {
+        return {
+          text: AREA_TEXT.movingInto(AREA_TEXT.areaLabel(area.pending.geohash)),
+          action: null,
+        };
+      }
+      if (entered !== null) {
+        return { text: AREA_TEXT.entered(AREA_TEXT.areaLabel(entered)), action: null };
+      }
       return area.moved
         ? { text: AREA_TEXT.moved, action: 'switch' }
         : { text: '', action: null };
@@ -73,6 +85,7 @@ function describe(
 export function AreaPanel({
   area,
   assignment,
+  entered,
   onShare,
   onSwitchArea,
   onRetryAssign,
@@ -80,7 +93,7 @@ export function AreaPanel({
 }: AreaPanelProps): React.JSX.Element {
   const panelRef = useRef<HTMLElement>(null);
   const actionFocused = useRef(false);
-  const { text, action } = describe(area, assignment, devHint);
+  const { text, action } = describe(area, assignment, devHint, entered);
   const hadAction = useRef(false);
 
   // When the focused action button goes away (e.g. after tapping "Share my location"), keep keyboard users here.

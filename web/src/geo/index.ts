@@ -2,6 +2,8 @@
 // Coordinates leave geo/ only as a cell centre, through api/locate.ts.
 export { useArea } from './useArea';
 export type { AreaController, AreaState, DevOverride } from './useArea';
+export { useEnteredNotice } from './useEnteredNotice';
+export type { FixAssessment } from './hysteresis';
 export { DevLocationPicker } from './DevLocationPicker';
 export { RoomAssignerProvider, useRoomAssignment } from './RoomAssignment';
 export { createRoomAssigner } from './roomAssigner';

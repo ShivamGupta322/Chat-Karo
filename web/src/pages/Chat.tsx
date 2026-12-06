@@ -6,7 +6,7 @@ import { Composer } from "../components/Composer";
 import { HistoryStatus } from "../components/HistoryStatus";
 import { MessageList } from "../components/MessageList";
 import { OccupantList } from "../components/OccupantList";
-import { DevLocationPicker, useArea, useRoomAssignment } from "../geo";
+import { DevLocationPicker, useArea, useEnteredNotice, useRoomAssignment } from "../geo";
 import { useRoomStore } from "../state/room";
 import { useSessionStore } from "../state/session";
 import { ACCESS_FAILURES, useAccessRecovery } from "../state/useAccessRecovery";
@@ -43,6 +43,7 @@ export function Chat({
     retry: retryAssign,
     refresh,
   } = useRoomAssignment(cell);
+  const entered = useEnteredNotice(assignment);
   // A string: useAreaRoom's effect deps compare it by value, so it is stable per room.
   const desiredRoomJid = assignment.room?.jid ?? null;
   const { retry } = useAreaRoom(client, desiredRoomJid, nickname);
@@ -153,6 +154,7 @@ export function Chat({
           <AreaPanel
             area={area.state}
             assignment={assignment}
+            entered={entered}
             onRetryAssign={retryAssign}
             onShare={area.start}
             onSwitchArea={area.commitMove}

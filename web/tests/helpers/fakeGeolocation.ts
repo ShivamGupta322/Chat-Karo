@@ -7,8 +7,8 @@ export interface FakeGeolocation extends GeolocationLike {
   watchCalls(): number;
   /** Total clearWatch calls so far. */
   clearCalls(): number;
-  /** Delivers a fix to every active watch. */
-  emit(lat: number, lng: number): void;
+  /** Delivers a fix to every active watch. accuracy (metres) defaults to 0. */
+  emit(lat: number, lng: number, accuracy?: number): void;
   /** Delivers a PositionError code (1 denied, 2 unavailable, 3 timeout) to every active watch. */
   fail(code: 1 | 2 | 3): void;
 }
@@ -32,8 +32,8 @@ export function createFakeGeolocation(): FakeGeolocation {
     activeWatches: () => active.size,
     watchCalls: () => watches,
     clearCalls: () => clears,
-    emit(lat, lng) {
-      const pos = { coords: { latitude: lat, longitude: lng } } as unknown as GeolocationPosition;
+    emit(lat, lng, accuracy = 0) {
+      const pos = { coords: { latitude: lat, longitude: lng, accuracy } } as unknown as GeolocationPosition;
       for (const w of [...active.values()]) w.ok(pos);
     },
     fail(code) {
