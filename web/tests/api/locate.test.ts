@@ -201,6 +201,45 @@ describe('createLocateApi error mapping', () => {
     });
   });
 
+  it('http 429 -> unavailable carrying retryAfterMs (a rate limit is a wait)', async () => {
+    expect(await run(respond(429, { error: 'rate_limited' }, 3000))).toEqual({
+      ok: false,
+      error: { kind: 'unavailable', retryAfterMs: 3000 },
+    });
+  });
+
+  it('http 429 without retry-after -> unavailable (null)', async () => {
+    expect(await run(respond(429, { error: 'rate_limited' }))).toEqual({
+      ok: false,
+      error: { kind: 'unavailable', retryAfterMs: null },
+    });
+  });
+
+  it('http 409 implausible_move -> implausible-move carrying retryAfterMs', async () => {
+    expect(await run(respond(409, { error: 'implausible_move' }, 120_000))).toEqual({
+      ok: false,
+      error: { kind: 'implausible-move', retryAfterMs: 120_000 },
+    });
+  });
+
+  it('http 409 implausible_move without retry-after -> implausible-move (null)', async () => {
+    expect(await run(respond(409, { error: 'implausible_move' }))).toEqual({
+      ok: false,
+      error: { kind: 'implausible-move', retryAfterMs: null },
+    });
+  });
+
+  it('http 409 with another code or no code -> bad-response', async () => {
+    expect(await run(respond(409, { error: 'conflict' }, 5000))).toEqual(BAD);
+    expect(await run(respond(409, null, 5000))).toEqual(BAD);
+    expect(await run(respond(409, { message: 'x' }))).toEqual(BAD);
+  });
+
+  it('http 429 and 409 are never reached by the other statuses', async () => {
+    expect(await run(respond(403, { error: 'implausible_move' }, 5000))).toEqual(BAD);
+    expect(await run(respond(404, { error: 'rate_limited' }, 5000))).toEqual(BAD);
+  });
+
   it('http 503 without retry-after -> unavailable (null)', async () => {
     expect(await run(respond(503, null))).toEqual({
       ok: false,
@@ -250,8 +289,9 @@ describe('createLocateApi error mapping', () => {
     expect(await run(respond(200, GOOD), tokens)).toEqual(BAD);
   });
 
-  it.each([400, 401, 404, 405, 413, 415, 429])('http %d -> bad-response', async (status) => {
-    // 401 reaches here only through a token source that does not retry.
+  it.each([400, 401, 404, 405, 413, 415])('http %d -> bad-response', async (status) => {
+    // 401 reaches here only through a token source that does not retry. 429 is no longer here: it
+    // is a rate limit and maps to unavailable (ADR-026, tested above).
     expect(await run(respond(status, { error: 'invalid_location' }))).toEqual(BAD);
   });
 

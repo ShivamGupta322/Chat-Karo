@@ -987,6 +987,7 @@ describe('chat flow', () => {
         AREA_TEXT.locateOffline,
         AREA_TEXT.locateIdentityInvalid,
         AREA_TEXT.locateBadResponse,
+        AREA_TEXT.locateTooFar,
       ];
       const noLocateText = (): void => {
         for (const text of locateTexts) expect(screen.queryByText(text)).toBeNull();
@@ -1247,6 +1248,91 @@ describe('chat flow', () => {
         expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`, `${CELL_ROOM_B}/alice`]);
         noLocateText();
       }, 20_000);
+
+      it('(e1) a 409 implausible_move after the dwell leaves the old room, says it is too far, offers no button and retries once at retry-after (ADR-026)', async () => {
+        let calls = 0;
+        const { t, requests, timers } = mountApp({
+          stored: true,
+          routes: {
+            [LOCATE_URL]: (req) => {
+              if (req.body === BODY_C) {
+                calls += 1;
+                if (calls === 1) {
+                  return reply(
+                    409,
+                    { error: 'implausible_move', message: 'This location is too far from your last one. Try again later.' },
+                    { 'retry-after': '120' },
+                  );
+                }
+              }
+              return locateAnswer(req);
+            },
+          },
+        });
+        await signInAndJoin(t);
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+        // The far spot: after the dwell exactly one locate goes out, and the server refuses it.
+        await pickAfterDwell('Test spot C (far away)');
+        expect(locateRequests(requests).map((r) => r.body)).toEqual([BODY_A, BODY_C]);
+        const status = within(area('Your area')).getByRole('status');
+        expect(status).toHaveTextContent(AREA_TEXT.locateTooFar);
+        expect(screen.queryAllByRole('button', { name: /Find my area chat|Switch to my new area/ })).toHaveLength(0);
+        expect(within(area('Your area')).queryAllByRole('button')).toHaveLength(0);
+        // The old room is left, like every failure, and nothing is joined meanwhile.
+        expect(leavesTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+        expect(screen.getByLabelText('Message')).toBeDisabled();
+        expect(document.body.textContent).not.toMatch(/r_[a-z2-7]{26}|@muc/);
+
+        // Quiet until the retry timer: no second automatic locate (the 120 s retry-after wins).
+        await act(async () => {
+          await timers.advance(119_999);
+        });
+        expect(locateRequests(requests)).toHaveLength(2);
+        await act(async () => {
+          await timers.advance(1);
+        });
+        await settle();
+        expect(locateRequests(requests).map((r) => r.body)).toEqual([BODY_A, BODY_C, BODY_C]);
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`, `${CELL_ROOM_C}/alice`]);
+        noLocateText();
+      }, 30_000);
+
+      it('(e1b) after a refused move, going back to the old room rejoins it by itself: one new join, joined, no "Join again"', async () => {
+        const { t, requests } = mountApp({
+          stored: true,
+          routes: {
+            [LOCATE_URL]: (req) =>
+              req.body === BODY_C
+                ? reply(
+                    409,
+                    { error: 'implausible_move', message: 'This location is too far from your last one. Try again later.' },
+                    { 'retry-after': '120' },
+                  )
+                : locateAnswer(req),
+          },
+        });
+        await signInAndJoin(t);
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+        await pickAfterDwell('Test spot C (far away)');
+        expect(leavesTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+        expect(within(area('Your area')).getByRole('status')).toHaveTextContent(AREA_TEXT.locateTooFar);
+
+        // Back to the first spot: the server grants the same room again.
+        await pickAfterDwell('Test spot A');
+        expect(locateRequests(requests).map((r) => r.body)).toEqual([BODY_A, BODY_C, BODY_A]);
+        expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`, `${CELL_ROOM}/alice`]);
+        expect(leavesTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+        act(() => {
+          t.pushStanza(presence('alice', ['110']));
+        });
+        await settle();
+        expect(screen.getByText(/You're in/)).toHaveTextContent("You're in Area u4pruyd as alice");
+        expect(screen.queryByRole('button', { name: /Join again/ })).toBeNull();
+        expect(screen.queryByText(/You left the room/)).toBeNull();
+        expect(joinsTo(t)).toHaveLength(2);
+        expect(screen.getByLabelText('Message')).toBeEnabled();
+      }, 30_000);
 
       it('(e2) "Find my area chat" retries at once', async () => {
         let calls = 0;

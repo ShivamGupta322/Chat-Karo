@@ -1,4 +1,5 @@
-// POST /api/locate (ADR-018, ADR-019 D3). The body is the centre of the caller's precision-7 cell, built from
+// POST /api/locate (ADR-018, ADR-019 D3, ADR-026: 429 = a rate limit, retried like an outage; 409 implausible_move =
+// the server refuses a jump that is too fast for the time that passed, retried later by the assigner). The body is the centre of the caller's precision-7 cell, built from
 // exactly two fields. Never throws, never logs: every outcome is a value.
 // Room names are opaque (ADR-023): the client checks the SHAPE of room_jid (r_ + 26 base32 characters
 // @ the MUC domain), not that it belongs to the cell. It cannot: the name is an HMAC under a server-side key.
@@ -20,6 +21,7 @@ export interface LocateAnswer {
 }
 export type LocateFailure =
   | { kind: 'unavailable'; retryAfterMs: number | null }
+  | { kind: 'implausible-move'; retryAfterMs: number | null }
   | { kind: 'offline' }
   | { kind: 'identity-invalid' }
   | { kind: 'bad-response' }
@@ -50,9 +52,14 @@ function failureFor(e: ApiError): LocateFailure {
     case 'bad-response':
       return BAD;
     case 'http':
-      return UNAVAILABLE_STATUSES.has(e.status)
-        ? { kind: 'unavailable', retryAfterMs: e.retryAfterMs }
-        : BAD;
+      // 429 (rate limited) is a wait, like 503. Any other 409 is unexpected.
+      if (UNAVAILABLE_STATUSES.has(e.status) || e.status === 429) {
+        return { kind: 'unavailable', retryAfterMs: e.retryAfterMs };
+      }
+      if (e.status === 409 && e.code === 'implausible_move') {
+        return { kind: 'implausible-move', retryAfterMs: e.retryAfterMs };
+      }
+      return BAD;
   }
 }
 

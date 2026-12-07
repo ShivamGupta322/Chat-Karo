@@ -81,6 +81,7 @@ export const IDENTITY_TEXT = {
   errorTaken: 'That name is taken. Try another.',
   errorUnavailable: "Nearby can't create names right now. Try again in a few seconds.",
   errorFailed: 'Something went wrong. Try again.',
+  errorBusy: 'Too many new names were created from your network. Try again in a minute.',
   returningHeading: 'Welcome back',
   continueAs: (name: string): string => `Continue as ${name}`,
   tryAgain: 'Try again',
@@ -103,6 +104,7 @@ const ONBOARD_ERRORS = {
   taken: IDENTITY_TEXT.errorTaken,
   unavailable: IDENTITY_TEXT.errorUnavailable,
   failed: IDENTITY_TEXT.errorFailed,
+  busy: IDENTITY_TEXT.errorBusy,
 } satisfies Record<OnboardError, string>;
 
 export function describeOnboardError(e: OnboardError): string {
@@ -165,6 +167,8 @@ export const AREA_TEXT = {
   locateOffline: "You're offline. We'll find your area chat when you're back online.",
   locateIdentityInvalid:
     "Nearby can't find your area chat because it can't confirm your name. To chat here, start over with a new name.",
+  locateTooFar:
+    "Nearby can't move you to this area yet. It's too far from your last area for the time that has passed. We'll try again automatically.",
   locateBadResponse: 'Something went wrong while finding your area chat.',
   retryAssign: 'Find my area chat',
   emptyUnassigned: 'Your area chat will show up here.',

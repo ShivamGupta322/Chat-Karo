@@ -38,7 +38,7 @@ archive rows in PostgreSQL. MongoDB `rooms.lastActiveAt` and `reports.createdAt`
 **Consequences:** Simple; no per-message timers.
 
 ## ADR-005 — Server-side room assignment; coordinates never stored
-**Status:** Accepted. Amended by ADR-019 D3 (landed in 3e-3): the client sends its precision-7 cell centre, not its raw fix.
+**Status:** Accepted. Amended by ADR-019 D3 (landed in 3e-3): the client sends its precision-7 cell centre, not its raw fix. **Jump detection landed in 4b (ADR-026): the last accepted cell (a geohash, not a centre) and its time sit in the `geo_rate` ETS table for at most `jump_reset_after_ms` (1 h) plus one sweep (60 s), keyed by a per-boot HMAC pseudonym of the user.**
 **Context:** Computing the geohash on the client is most private but gives no spoofing control.
 **Decision:** Client sends coordinates to geo_service over HTTPS; geo_service validates, rate-limits,
 computes the cell, then discards coordinates. Only the last cell centre + timestamp is kept in ETS
@@ -837,7 +837,7 @@ change. Probed live on 6.2.1 by the supervisor (throwaway users deleted).
    `checkPassword` echoes the plaintext password in its `message`. `/api/ready` does not depend on the admin API.
    Redaction adds the admin password, the base64 basic credential and the JWT secret, plus patterns for `xp1_` + 32
    characters and JWT-shaped strings.
-6. **Rate limiting deferred.** Per-IP limiting needs a trusted-proxy X-Forwarded-For policy and the stack is localhost-only
+6. **Rate limiting deferred.** *(Landed in 4b, ADR-026: a per-client-IP bucket on POST /api/session, burst 10 then 1 per minute; `auth.max_users_per_domain` is still Phase 6.)* Per-IP limiting needs a trusted-proxy X-Forwarded-For policy and the stack is localhost-only
    until Phase 6. Roadmap: Phase 4 (`geo_rate` also limits POST /api/session) and Phase 6 (session rate limit plus
    `auth.max_users_per_domain` backstop before going public). Sign-ups are unlimited until then.
 7. **Vite proxy, no CORS.** `server.proxy` and `preview.proxy` send `/api/` to `http://127.0.0.1:<GEO_HTTP_PORT|8080>`
@@ -905,7 +905,7 @@ switched over until 3e.
 ---
 
 ## ADR-018 — POST /api/locate: auth, validation and crash-safe coordinate handling
-**Status:** Accepted. **Amended by ADR-023 (3g): the rooms document holds four keys (`_id`, `precision`, `createdAt`, `lastActiveAt`), no geohash and no centre; the `room_jid` format is `r_` + 26 base32 characters.**
+**Status:** Accepted. **Amended by ADR-023 (3g): the rooms document holds four keys (`_id`, `precision`, `createdAt`, `lastActiveAt`), no geohash and no centre; the `room_jid` format is `r_` + 26 base32 characters.** **Amended by ADR-026 (4b): `429 rate_limited` comes after the query check and before the body is read; `409 implausible_move` comes after validation and before any Mongo write.**
 **Context:** Slice 3d is the first endpoint that receives raw coordinates. Privacy rules: they must never reach a log,
 a crash report, an error value, a reply or a Mongo document, even when the handler crashes after decoding. Cowboy re-raises
 handler exceptions and `cowboy_stream_h` then logs the exit reason and stack trace; `proc_lib` adds a crash report. A
@@ -1006,7 +1006,7 @@ printed; request bodies sent from files):
   later line went out unredacted); a following line with an `xp1_` test string came out `[REDACTED]`.
 
 ## ADR-019 — Session renewal (POST /api/session/renew) and the client switch design
-**Status:** Accepted. Server part 3e-1. Client identity 3e-2: D1, D2 (token manager; first use in 3e-3), D4 (network, storage and xmpp guards; the locate guard comes in 3e-3), D5, D6, D7. D3 confirmed 2026-11-21; D3 and D4 landed in 3e-3.
+**Status:** Accepted. **Amended by ADR-026 (4b): `POST /api/session/renew` is rate-limited per client IP (burst 20, then 1 per 6 s); the client already retries a 429.** Server part 3e-1. Client identity 3e-2: D1, D2 (token manager; first use in 3e-3), D4 (network, storage and xmpp guards; the locate guard comes in 3e-3), D5, D6, D7. D3 confirmed 2026-11-21; D3 and D4 landed in 3e-3.
 **Context:** A returning device holds `{jid, xmpp_password}` (ADR-017) but its 1 h API token is gone. It needs a way to get a
 fresh token without a second identity, an email or a cookie. The request body carries a live credential, so the handler
 must not let it reach a log or a crash report (ADR-018 section 4b reasoning). Probed live on MongooseIM 6.2.1 by the
@@ -1376,7 +1376,7 @@ background page, so actions were driven by in-page script), all four services he
   nearby-rooms and the owner's two own accounts; browser storage empty.
 
 ## ADR-021 — Revoke the old room's membership on move
-**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). **D5 below (the cell guard `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. **The restart residual is closed by ADR-022 (3f-3): see ADR-022; its U1-A overrides U2-A below for absent users at a restart.** Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
+**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). **D5 below (the cell guard `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** **U3-A below (same identity in two tabs at different cells) now has a limit: from 4b a second tab far enough away for the time that passed gets `409 implausible_move` (ADR-026).** Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. **The restart residual is closed by ADR-022 (3f-3): see ADR-022; its U1-A overrides U2-A below for absent users at a restart.** Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
 **Context:** Rooms are members-only and every successful `POST /api/locate` made the caller a `member` of the cell's room, but nothing took the membership away. A user who walked through ten cells stayed a member (and could rejoin, and read the 24 h MAM) of all ten. The product rule is "you are in the room of the cell you are in".
 
 **Decisions (user, 2026-11-24):**
@@ -1543,7 +1543,7 @@ driven by in-page script (the pane ran as a background page):**
   deleted; `muc_room_aff` = the three lobby rows; `listUsers` = alice, bob, nearby-rooms and the owner's two own accounts.
 
 ## ADR-023 — Opaque room names
-**Status:** Accepted (Phase 3, slice 3g, 2026-12-03). Closes the "deterministic names" residuals of ADR-020 (D4-A) and amends ADR-018 (rooms document: four keys, no location), ADR-019 3e-3 (client validation by shape, not equality), ADR-021 D5 and ADR-022 D5 (the cell guard is a format check). Builds on ADR-016 (rooms collection), ADR-017 (secrets), ADR-018 (guarded handler) and ADR-020 (room owner, members-only rooms).
+**Status:** Accepted (Phase 3, slice 3g, 2026-12-03). **Its spoofing residual is mitigated, not closed, by ADR-026 (4b): a client can no longer teleport or hammer `/api/locate`, but one that moves plausibly or picks a fresh identity can still claim a cell it is not in.** Closes the "deterministic names" residuals of ADR-020 (D4-A) and amends ADR-018 (rooms document: four keys, no location), ADR-019 3e-3 (client validation by shape, not equality), ADR-021 D5 and ADR-022 D5 (the cell guard is a format check). Builds on ADR-016 (rooms collection), ADR-017 (secrets), ADR-018 (guarded handler) and ADR-020 (room owner, members-only rooms).
 **Context:** Every cell room was named `g<precision>_<geohash>`. Anyone who could see an XMPP room name (service disco#items after a MongooseIM restart, room disco#info, a join or IQ to a guessed name) could read the cell off it, and a guessed name was an existence oracle. The product rule is that nobody learns where a room is from its name. Phase 3's last slice replaces the names.
 
 **Decisions (user, 2026-12-03):**
@@ -1655,7 +1655,7 @@ scratchpad files, never printed, deleted afterwards). Room names below are maske
   documents deleted; `muc_room_aff` = the three lobby rows; `listUsers` = alice, bob, nearby-rooms and the owner's two own accounts.
 
 ## ADR-024 — Client movement: hysteresis and automatic room switching
-**Status:** Accepted (Phase 4, slice 4a, 2026-12-06). Amends ADR-013 section 3 (the "prompt only" switch is superseded) and fills ADR-019 D3 ("hysteresis runs in the browser on the raw fix"). Web only: no geo_service, infra or MongooseIM change. Builds on ADR-014 (the dev map shades the whole cell, never the point), ADR-019 (locate sends the cell centre), ADR-021 (the 321 is part of moving) and ADR-023 (the notice names the assigned room's cell).
+**Status:** Accepted (Phase 4, slice 4a, 2026-12-06). **The "do not deploy between 4a and 4b" residual below is closed by ADR-026 (4b).** Amends ADR-013 section 3 (the "prompt only" switch is superseded) and fills ADR-019 D3 ("hysteresis runs in the browser on the raw fix"). Web only: no geo_service, infra or MongooseIM change. Builds on ADR-014 (the dev map shades the whole cell, never the point), ADR-019 (locate sends the cell centre), ADR-021 (the 321 is part of moving) and ADR-023 (the notice names the assigned room's cell).
 **Context:** Until now the first device fix chose the room and every later fix in another cell only raised "You seem to have moved" with a "Switch to my new area" button. Phase 4 needs real movement: the room follows the person, but cell edges are ~82 m by ~152 m and GPS jitters by more than that, so switching on every cell change would flap join/leave at an edge. The decision must also keep the privacy rule that a fix's coordinates and accuracy never leave the `watchPosition` callback.
 
 **Decisions (user, 2026-12-06):**
@@ -1743,3 +1743,119 @@ WebSocket frame, console line and `role=status` change was recorded in the page,
 - AC13 cleanup: both identities removed with their profiles, the 4 opaque test rooms loaded through the owner and deleted, Mongo room
   documents deleted; `muc_room_aff` = the three lobby rows; browser storage cleared.
 - Not checkable live (as planned): walking on a real device and coarse (> 1000 m) fixes; both are covered by unit tests.
+
+## ADR-025 — Room lifecycle without per-cell processes (P4-1-A)
+**Status:** Accepted (Phase 4, written with slice 4b, 2026-12-06). Replaces the `geo_room_sup` / `geo_room` / `geo_room_registry` part of the supervision tree in ARCHITECTURE and Phase 4 item 1 of the roadmap. Cited by slices 4c and 4d. Builds on ADR-016 (supervision), ADR-021 (per-user lock) and ADR-022 (reconciler).
+**Decision (user, 2026-12-06): P4-1-A.** geo_service has no process per cell. Room lifecycle work lives in single supervised workers, and operations on one room are serialised by a room-keyed lock of the same kind as `geo_membership`'s per-user lock (built in slice 4d-1, when the first operation needs it).
+**Context:** The roadmap asked for a supervised `geo_room` gen_server per active cell (idle timeout, activity tracking, slow mode), a supervisor and a registry. Phase 3 changed the picture: every room is a MongooseIM MUC room, and MongooseIM already runs one process per room (`mod_muc_room`), which owns occupants, affiliations and destruction.
+**Reasoning:**
+- A copy of that process in geo_service would be a second source of truth that drifts (the reason slice 3f-3 needed a reconciler).
+- What a per-cell process could own does not need one: the idle timer (geo_service sees locates, not chat; `rooms.lastActiveAt` is the durable activity record and a process timer dies on restart), the member set (MongooseIM affiliations plus `geo_membership`), the MAM purge (one `deleteRoom`), Phase 5 slow mode (only enforceable inside MongooseIM).
+- The real need is serialising operations on one room (an idle `deleteRoom` against a grant or a load-to-revoke): a room-keyed lock. Admin HTTP calls inside per-room processes would block their mailboxes (CLAUDE.md: keep `handle_call` fast).
+- Scale: thousands of idle processes, a registry and restart storms, against one janitor running an indexed Mongo query every few minutes.
+- Portfolio framing: geo_service deliberately does not duplicate MongooseIM's process-per-room; its processes own cross-room concerns: per-user locks, reconciliation, rate limits, room retirement.
+**Rejected:** per-cell `geo_room` gen_servers under a `simple_one_for_one` supervisor with an ETS registry (the original plan); a per-room process only for the idle timer (the timer would be lost on restart and `lastActiveAt` already answers the question).
+**Resulting tree** (under the existing `one_for_one` top supervisor): `geo_mongo_sup`, `geo_rate` (ETS owner and sweeper, ADR-026), `geo_membership` (timestamps and the expiry tick, 4c), `geo_reconcile` (expiry units and a periodic sweep, 4c), `geo_room_janitor` (one timer, Mongo-driven, 4d-1), `geo_http`.
+**Consequences:** ARCHITECTURE's tree and modules table drop `geo_room_sup`, `geo_room` and `geo_room_registry`; PROJECT.md's resume line says "supervised room lifecycle: idle retirement, membership expiry, rate limiting". Slice 4d-1 adds the room-keyed lock and the janitor.
+
+## ADR-026 — geo_rate: rate limits, impossible-jump check and client IP
+**Status:** Accepted (Phase 4, slice 4b, 2026-12-06). Closes ADR-024's "do not deploy between 4a and 4b" residual; mitigates, does not close, the ADR-023 spoofing residual; lands the session limit of ADR-017 D6 and ADR-019 (Phase 6 keeps `auth.max_users_per_domain`); implements the jump detection that ADR-005 specified. Builds on ADR-005 (last cell and time in ETS), ADR-018 (guarded handler, order of checks), ADR-019 D3 (centre only, allowance), ADR-020 (grant before 200, 8 s deadline), ADR-021 (per-user lock, `format_status/1`, atom-only logs), ADR-022 (the reconciler does not go through HTTP), ADR-023 and ADR-024 (at most one automatic locate per 10 s), and ADR-025 (no per-cell processes).
+**Context:** `POST /api/locate` took any number of requests from any identity, and a client could "teleport" from one cell to another a thousand kilometres away between two requests; `POST /api/session` and `/renew` were open to unlimited sign-ups and password guessing. After 4a's automatic switching a client legitimately locates more often, so limits had to land before any public deployment. The limits must not slow requests down, must not hold coordinates or addresses in clear, and must fail open (rate limiting is not worth an outage).
+
+**Decisions (user, 2026-12-06):**
+- **R1-A sign-ups per client IP:** burst 10, then 1 per minute; every attempt counts. Rejected: B burst 5, then 1 per 5 min; C burst 20, then 1 per 30 s.
+- **J1-A on a rejected move (409):** the client leaves the old room (like every failure), shows "too far", and retries automatically at `retry-after` (at most 5 min); the server membership is unchanged until the next accepted locate. Rejected: B keep the old room until a retry succeeds.
+- **J2-A speed limit and reset:** 360 km/h (100 m/s); the checks are skipped when the last accepted locate is at least 1 h old. Rejected: B 300 km/h, 1 h; C 360 km/h, 30 min.
+- **J3-A the jump check is always on in dev** (far test spots get 409; use a fresh `?identity=` to teleport; changes ADR-021 U3-A for far-apart second tabs). Rejected: B an app-env switch to disable it. No switch exists.
+- **P1-A rate keys in memory are pseudonymised:** HMAC-SHA256 (truncated to 16 bytes) under a per-boot random key kept only in the table. Rejected: B raw IP-derived keys and JIDs.
+- **C1 copy:** area panel on 409: "Nearby can't move you to this area yet. It's too far from your last area for the time that has passed. We'll try again automatically." (no button); Welcome on a sign-up 429: "Too many new names were created from your network. Try again in a minute."; a locate 429 reuses "Nearby can't reach your area chat right now. We'll keep trying."
+
+**Decisions (supervisor):**
+1. **ADR split:** the no-per-cell-processes decision is ADR-025; this ADR is `geo_rate`.
+2. **`geo_rate` has its own table**, not `geo_membership`'s: different lifetimes (last cell about 1 h, membership until 4c's expiry), write paths (lock-free `update_counter` from the request process against serialised calls; making `geo_membership`'s table public would weaken ADR-021), and failure domains (a `geo_rate` crash must not wipe memberships or trigger a reconciler sweep; a membership restart must not reset buckets). Alignment: the jump row is written where `settle` happens, after a successful grant under the same user lock. 4c's `lastLocateMs` stays in `geo_membership`.
+3. **Table:** one `public, named_table, set, {write_concurrency, true}` table `geo_rate`, owned by the registered `geo_rate` gen_server (`permanent`, shutdown 5000), a child after `geo_mongo_sup` and before `geo_membership`. Rows: `{{bucket, Kind, PKey}, Tat}` (`Kind` is `locate`, `session` or `renew`; Tat in monotonic ms), `{{move, PKey}, Geohash, AcceptedMs}`, `{{stat, Kind}, Count}` (`locate`, `session`, `renew`, `jump`) and `{'$cfg', Cfg}` (the parameters, the trusted proxies and the per-boot HMAC key; never in the gen_server state).
+4. **Token bucket as GCRA:** one integer per key, the theoretical arrival time, updated atomically by one `ets:update_counter(T, K, [{2, -1, Now, Now - 1}, {2, I + 1}], {K, Now})`, which is `Tat := max(Tat, Now) + I`. Allowed iff `Tat - Now =< Capacity * I`. On a deny the request undoes its increment with `{2, -I}` (exact: no clamp can interleave because `Tat > Now + C * I`), bumps `{stat, Kind}` and answers `{limited, ceil_s(Tat - Now - C * I)}`, `ceil_s(Ms) = max(1, (Ms + 999) div 1000)`. The pure `geo_rate:gcra/3` mirrors it for tests and a property test compares the two.
+5. **Limits** (application env, defaults in `geo_service.app.src`, validated by `geo_config:rate/0`; deliberately not `.env`): locate per user **capacity 10, one token per 5 s** (the dwell allows one automatic locate per 10 s; 503 retries come at 5/10/20/30 s; ADR-020 recovery adds one per refused join; manual clicks, "Use my real location" and reloads cost one each; the burst absorbs reload and click storms; a 429's `retry-after` is at most 5 s so the client retries through `unavailable`); renew per IP **capacity 20, one per 6 s**; session per IP **capacity 10, one per 60 s** (R1-A). Separate buckets per endpoint.
+6. **Check placement:** locate: 405, 401, query 400, **user bucket (429)**, body 415/413/400, `cell_for`, **lock-free jump pre-check (409)** before any Mongo or MongooseIM call, `touch_room`, `assign` with `move => Geohash`; inside `assign`, after `acquire`, the **authoritative jump check** under the user's lock, the grant, `geo_rate:accept_move/2` right after the grant returned `ok` and before the settle, then settle and revoke. Session and renew: 405, **IP bucket (429)**, then the body (a 429 never reads the body). A malformed body costs a token; a 401 never does. Buckets are lock-free and come before the lock, so a rejected request never takes a waiter slot or waits on the 8 s deadline.
+7. **Jump math** (pure `geo_move`): `Allowance = (diag(P_prev) + diag(P_new)) / 2`, with the equator diagonal as a latitude-independent upper bound (215.95 m for two precision-7 cells); `Excess = max(0, haversine(centre(prev), centre(new)) - Allowance)` (haversine, because equirectangular is wrong at 1 000 km). **ok** when there is no previous accept, or `Dt >= ResetAfterMs`, or `Excess * 1000 =< MaxSpeed * Dt`; negative `Dt` counts as 0; an invalid previous or new geohash fails open. Otherwise **reject** with `WaitMs = max(1, min(ResetAfterMs - Dt, ceil(Excess * 1000 / MaxSpeed) - Dt))`. The same cell and every neighbour pass at `Dt = 0` (81.7 m east, 173 m diagonal, 163 m for two cells east).
+8. **State rules:** a row is written only after a successful grant (a rejection, a 503 or a 500 never writes); a same-cell accept refreshes the time; the reconciler's `adopt/2` writes nothing; an empty state (new identity, restart) fails open. The first locate of an identity is always free (documented; bounded by the per-IP sign-up limit).
+9. **Bounds:** a sweep every 60 s deletes bucket rows with `Tat =< Now` (a full bucket is no row) and move rows older than `reset_after_ms`. Lifetimes: locate bucket up to 50 s plus a sweep; session up to 600 s plus a sweep; renew up to 120 s plus a sweep; **a user's last cell up to 1 h plus one sweep**. A hard cap `rate_max_rows` (100 000): a request whose key is absent while `ets:info(size) >= cap` **fails open** (allowed, untracked); the sweep logs `rate_table_full` once per sweep while capped.
+10. **Fail open on any internal error:** every public `geo_rate` function is total (`try ... catch _:_ -> ok`): a missing table during a restart, a missing `'$cfg'`, an odd argument. The request path never logs. The owner's callbacks are guarded and exit with the bare atom `rate_failed`.
+11. **Client IP** (pure `geo_client_ip`): a peer not in `trusted_proxies` is the client and `X-Forwarded-For` is ignored. Otherwise the header is split on `,`, trimmed, and walked from the right over at most 32 entries, skipping trusted ones; the first valid untrusted entry is the client. An unparsable entry stops the walk and the client is the last trusted hop seen. All trusted (or no header) gives the left-most entry examined (the peer if there is no header). Parsing is `inet:parse_strict_address/1` plus a rule against `%` zone ids (OTP accepts them); no ports, no brackets; IPv4-mapped IPv6 is IPv4. Bucket key: IPv4 `<<4, A, B, C, D>>`, IPv6 `<<6, First64Bits:64>>` (the /64 one subscriber controls), a bad peer `<<"unknown">>`. No RFC 7239 `Forwarded`.
+12. **`GEO_TRUSTED_PROXIES`:** comma-separated IPs and CIDRs (v4 or v6, at most 32, host bits masked, prefix 0 rejected, prefix beyond 32/128 rejected); empty (the default) ignores `X-Forwarded-For`; read through `geo_config` (key `trusted_proxies`); a bad value stops the application with `{bad_config, trusted_proxies}` and never prints the value. Dev: keep it empty (Vite sends no header and every client appears as the Docker gateway). Phase 6: the reverse proxy's own address only (a fixed `ipv4_address` for Caddy or a pinned subnet); empty behind Caddy puts everybody in one bucket, which fails safe but is a gotcha.
+13. **Responses** (`cache-control: no-store`): **429** `{"error":"rate_limited","message":"Too many requests. Try again later."}` with `retry-after`; **409** `{"error":"implausible_move","message":"This location is too far from your last one. Try again later."}` with `retry-after` (at most `reset / 1000`). 409, not 429 (the client must tell them apart and it is not a rate problem), and not 403 or 422 (it conflicts with server-side state).
+14. **Logging:** the request path logs nothing. The owner logs `rate_summary` at notice once per sweep and only if a counter is above 0 (integers `locate`, `session`, `renew`, `jump`, `rows`; counters are read, then decremented by the amount read), and `rate_table_full` at warning with `rows`. Never a key, IP, sub, geohash or room.
+15. **`format_status/1`:** the state becomes `#{rows => N}`; `message` and `reason` become `redacted`; `log` becomes `[]` (the ADR-021 D6 pattern).
+16. **Client:** a locate 429 becomes `unavailable` with `retryAfterMs`; a 409 with code `implausible_move` becomes the new failure `implausible-move` with `retryAfterMs`; any other 409 is `bad-response`. The assigner has a new `AssignFailure` `implausible-move` with an automatic retry after `max(5 000, retryAfterMs ?? 60 000)` ms (at most 300 s by the http clamp), the attempt counter untouched, no retry on the online event, a new cell cancelling it and `retry()` still immediate. `AreaPanel` shows the C1 text with no button. A sign-up 429 is the new `OnboardError` `busy`. Renew is unchanged (a test only; a 429 already retries in the token manager). Under J1-A `failed.room` stays null.
+17. **Existing CT suites:** `start_app` sets generous limits (`{1000000, 1}` for all three buckets, `trusted_proxies ""`); there is no "disable the jump check" switch. The cases that move one identity between rooms use cells that are within the allowance of each other (C and D became the next two cells east of A: 81.7 m and 163.4 m), and the new `rate` groups use London (960 978 m) and a point 2.29 km north for the far moves.
+
+**Verified facts:**
+1. Locate order before 4b (`geo_http_locate.erl`): `init` 405, `authenticate` 401, `sub_check`, `query_check` 400, `read` (415/413/400), `guarded` (`cell_for`, `geo_room_name:room_id`, `geo_store:touch_room`, `geo_room_access:assign` in one try/catch). Session and renew: 405, `read`, `guarded`.
+2. `assign/3` takes the per-user lock first and grants, settles, revokes and requeues inside it; the lock is FIFO with at most 4 waiters; `geo_membership`'s table is `protected`.
+3. The listener is IPv4 only (`geo_config:parse_ip/1`); compose publishes `127.0.0.1:8080`, so `cowboy_req:peer/1` is always IPv4 and IPv6 reaches geo_service only through `X-Forwarded-For`.
+4. The dev proxy sends no `X-Forwarded-For` (`vite.config.ts`: `changeOrigin: false`, `xfwd: false`; `vite.apiProxy.ts` forces 127.0.0.1).
+5. Live (2026-12-06, read only): a host connection to `127.0.0.1:8080` reaches the container from 172.20.0.1, the `chaterl_default` gateway. Under Docker Desktop every dev client shares one peer IP, and the subnet can change when the network is recreated.
+6. `ets:update_counter` thresholds (OTP 28): `[{2, -1, Now, Now - 1}, {2, I + 1}]` on an empty key with default `{K, Now}` returns `[Now - 1, Now + I]`, e.g. `[999, 1100]` for `Now = 1000, I = 100`; a second call `[1099, 1200]`; at `Now = 5000` the first step clamps and the result is `5100`. **`erlang:monotonic_time(millisecond)` is negative on this VM (about -576 460 750 274), so 0 must never mean "empty".**
+7. Geometry oracles (Node haversine, R = 6 371 008.8 m): A u4pruyd centre (57.64869689941406, 10.407485961914062), B u4pruye centre (57.64869689941406, 10.408859252929688), C gcpvj0d centre (51.50733947753906, -0.1284027099609375). A to B **81.71 m**; A to C **960 978 m**; the p7 diagonal at the equator **215.95 m** (152.70 by 152.70), p6 **1 365.82 m**, p5 **6 910.55 m**. At 100 m/s A to C needs 9 608 s (2.67 h), longer than the 1 h reset, so the reset decides.
+8. Client before 4b: `UNAVAILABLE_STATUSES = {500, 502, 503, 504}` (429 and 409 became `bad-response`); `parseRetryAfter` accepts 1 to 4 digits and clamps at 300 s; the assigner's `failed.room` is always null; `mapCreateError` mapped 429 to `failed`.
+9. Token manager: 401 is identity-invalid; `TERMINAL_HTTP = {400, 404, 405, 413, 415}`; every other status including 429 goes to `scheduleRetry(max(retry-after, backoff))`.
+10. The CT suites reuse identities and one IP; `geo_locate_SUITE:locate/1` already uses a fresh subject per call, `locate_as/2` is the one that reuses a subject for the move cases.
+11. ADR-005 already specified "only the last cell centre and timestamp in ETS"; PROJECT.md said "more than about 300 km/h".
+12. Config pattern: the application-env default in `geo_service.app.src`, validated by `geo_config` (the only env reader).
+13. Cowboy joins duplicate headers with `, ` (ADR-018 D1), which applies to `X-Forwarded-For`.
+14. Bundle baseline 277 427 B, ceiling 281 427 B (ADR-024 plus this slice's client part).
+
+**Privacy:** no table row holds a raw IP or JID (P1-A). The only per-user data is `{move, PKey}`: the user's last accepted cell and the time, a user-to-cell link in memory for at most `jump_reset_after_ms` plus one sweep (ADR-005). The HMAC key is created at start and only ever lives in the table; a restart draws a new one, which also empties the table. Nothing logs a key, IP, sub, geohash or room; `format_status/1` and the guarded callbacks keep them out of `sys:get_status/1` and crash reports (tests: `sys:get_status`, a forced crash and a scan of every row). `geo_move` and `geo_client_ip` are pure and return no coordinate.
+
+**Residuals:**
+- A client that moves plausibly (or picks a fresh identity) can still claim a cell it is not in: this is a mitigation of the ADR-023 spoofing residual, not a fix. The first locate of an identity is always free; the real defences are the sign-up limit and Phase 6's `auth.max_users_per_domain`.
+- Users behind one NAT, CGNAT or a shared Wi-Fi share a sign-up bucket (R1); an IPv6 holder of a /48 has 65 536 /64 buckets.
+- A wrong `GEO_TRUSTED_PROXIES` either lets anyone spoof `X-Forwarded-For` (too wide) or puts everyone in one bucket (empty behind a proxy). Phase 6 must set the proxy's address.
+- A restart of `geo_rate` empties every bucket and every last cell (fail open by design). `geo_rate` takes no external input, so it cannot be crashed remotely.
+- The ETS table is public: any local process can write it. Only `geo_rate.erl` does (review rule).
+- A coarse or IP-based fix after a reload can be rejected; the client heals itself on the next good commit (at least 10 s later). The client retries a 409 at most every 5 min (the http clamp).
+- Genuine flights are covered by the 1 h reset, not by an exception. Real high-speed travel and IPv6 clients (the listener is IPv4) cannot be exercised live; both are unit-tested.
+- Cowboy may close the connection after a 429 without reading the body (harmless, as with today's 413 and 415).
+
+**Consequences:** new modules `geo_move`, `geo_client_ip` (pure) and `geo_rate` (gen_server); `geo_config:rate/0`, `geo_http_reply:rate_limited/2` and `implausible_move/2`; the three handlers, `geo_room_access` (`move` in the context) and the supervisor changed; new variable `GEO_TRUSTED_PROXIES` (`.env.example`, compose, `sys.config.src`, `shell.config`). Web: `api/locate.ts`, `geo/roomAssigner.ts`, `AreaPanel`, `identity`, `identityController`, `Welcome` (shows `busy`) and `ui/text.ts`; `tokenManager.ts` unchanged. `state/useAreaRoom.ts` (found live, round 1): a room the client left itself (`leftReason = self`) is rejoined when it is desired again, since walking back after a refused jump (or an outage recovering into the same room) otherwise stuck on "Join again"; rooms left for any other reason (kicked, banned, removed, disconnected, other) and failed rooms still wait for the button. New dependency: none (`crypto` was already listed). Bundle ceiling 281 427 B.
+
+### Live evidence (4b)
+**2026-12-06, rebuilt geo_service image, four services healthy, `npm run dev`, `GEO_TRUSTED_PROXIES` empty. Driven from a scratchpad
+script (credentials in scratchpad files, never printed; room names reduced to a 6-hex hash for comparison) and the in-app browser
+pane (in-page script; `/api/locate` timings from the Resource Timing API):**
+- AC10 locate bucket: one fresh identity, 12 back-to-back locates of A → 10 × 200 (same room), then 2 × 429 `rate_limited`,
+  `retry-after: 5`; 5 s later → 200.
+- AC11 far jump (API): fresh identity at A, then C → 409 `implausible_move`, `retry-after: 3571` (≈ 29 s had passed in the
+  count checks between the two calls); Mongo `rooms` count (1) and `muc_room_aff` rows (6) unchanged by the C request. Repeated
+  with a measured gap: A, then C 2.1 s later → 409, `retry-after: 3598`.
+- AC11 far jump (browser, fresh identity): at spot A ("People here · 1"); spot C picked → "Moving into Area gcpvj0d…", **one**
+  `/api/locate` at 10.5 s → 409; text "Nearby can't move you to this area yet…", room left, no "Find my area chat" button; **0**
+  further locates over the next ≈ 110 s. Picking A again (first run) → one locate 200 after the dwell, but the tab stayed on
+  "You left the room" with "Join again": `planRoomActions` never rejoined a room the client had left itself when the same room
+  was assigned again. Fixed in round 1 (rejoin when `status = left` and `leftReason = self`; kicks and failures still wait for
+  the button; regression tests in `useAreaRoom.test.tsx` and chatFlow `(e1b)`). Re-run with a fresh identity after the fix:
+  A (200) → C (one 409 at 10.1 s after the pick) → A: **one** locate 200 at 10.06 s after the pick, "Joining Area u4pruyd…" →
+  "You're in Area u4pruyd as …", "People here · 1", no "Join again".
+- AC12 near moves: fresh identity, A → B at once → 200, 200. A, then the point ≈ 2.2 km north (57.6687, 10.4075) 3.0 s later →
+  409, `retry-after: 18` (plan: 17–18); 18 s later → 200.
+- AC14 X-Forwarded-For, default empty list: bucket drained with `X-Forwarded-For: 198.51.100.1` (11 × 429); a request with
+  `198.51.100.2` → 429 too (the header is ignored). Optional run with `GEO_TRUSTED_PROXIES=172.20.0.1` set in the shell only (not
+  `.env`): `.1` drained after 10 × 400 → 429; `198.51.100.2` → 400 (own bucket); `6.6.6.6, 198.51.100.1` → 429 (counted against
+  `.1`); `198.51.100.1, 198.51.100.3` → 400 (`.3`'s bucket). Reverted; the container env shows the list empty again.
+- AC15 fail open: RestartCount 0; identity at A, C 1.1 s later → 409 `retry-after: 3599`; `docker compose restart geo_service`;
+  C → 200.
+- AC13 (after the restart, fresh buckets) via `http://localhost:5173/api`: 10 × `POST /api/session` nickname `a` → 10 × 400; the
+  11th, from the Welcome page → 429 `retry-after: 29`, page text "Too many new names were created from your network. Try again
+  in a minute."; 31 s later → 400 again. Renew: 21 bad-shape requests → 20 × 400, then 429 `retry-after: 6`.
+- AC16 logs (the container was recreated for AC14, so the scan covers AC14 onwards: 163 lines): **0** hits for `198.51.100.`,
+  `6.6.6.6`, `172.20.`, `57.6`, `10.40`, `51.50`, `0.128`, `u4pruy`, `gcpvj0`, `REDACTED:room`, `eyJ`, `xp1_`, `r_` + 26
+  base32, or the test nicknames; the three test localparts checked by value: 0 hits. Events seen: `mongo_ready`, `reconcile_done`,
+  `session_created`, `rate_summary` (`session: 1, rows: 8, jump: 0, locate: 0, renew: 1`, integers only).
+  `sys:get_status(geo_rate)` via `eval` → state `#{rows => 7}` only.
+- AC17 cleanup: 8 test identities (and 2 orphan accounts, see below) removed, their profiles deleted; the 4 test rooms loaded
+  through the owner and deleted; Mongo `rooms` empty; `muc_rooms` = the lobby, `muc_room_aff` = 3 lobby rows; XMPP users = alice,
+  bob, nearby-rooms and the owner's two own accounts; browser storage cleared.
+- Observed, not caused by 4b (sign-up code unchanged): two Welcome-page sign-ups answered 503 while the machine was under heavy
+  load (lint/build running). Each left an XMPP account with no profile (created 16:20:33 and 16:22:12, matching the two 503s), and
+  geo_service logged nothing. Likely cause: the 5 s admin timeout fires, and the rollback `remove_user` runs before MongooseIM
+  finishes the slow register. Raised as a follow-up.

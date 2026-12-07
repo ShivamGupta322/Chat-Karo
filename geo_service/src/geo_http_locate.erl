@@ -17,6 +17,12 @@
 %% The room name is opaque (ADR-023): HMAC of the cell under the room-name key, computed by
 %% geo_room_name; the rooms document holds only that name and the precision.
 %%
+%% Order (ADR-026): method 405, token 401, query 400, the user's token bucket 429 (before the
+%% body is read: a malformed body costs a token, a 401 never does), body 415/413/400, cell
+%% validation 400, the impossible-jump pre-check 409 (lock-free, before Mongo and MongooseIM),
+%% the rooms document, then geo_room_access:assign/3, which repeats the jump check under the
+%% user's lock. geo_rate is total and fails open; nothing about it is ever logged here.
+%%
 %% After the rooms document is bumped, geo_room_access:assign/3 makes the caller a member of the
 %% cell's (members-only) room under an 8 s deadline, still inside the try (ADR-020), and revokes
 %% the previous cell room's membership, best effort (ADR-021): 200 only after membership;
@@ -94,11 +100,18 @@ unauthorized(Why, Req0) ->
 query_check(Sub, Req, Cfg) ->
     case cowboy_req:qs(Req) of
         <<>> ->
-            read(Sub, Req, Cfg);
+            rate_check(Sub, Req, Cfg);
         _ ->
             geo_http_reply:error_reply(
                 400, <<"invalid_request">>, <<"Query parameters are not accepted.">>, Req
             )
+    end.
+
+-spec rate_check(sub(), cowboy_req:req(), cfg()) -> cowboy_req:req().
+rate_check(Sub, Req, Cfg) ->
+    case geo_rate:take_user(locate, user_jid(Sub, Cfg)) of
+        ok -> read(Sub, Req, Cfg);
+        {limited, Seconds} -> geo_http_reply:rate_limited(Seconds, Req)
     end.
 
 -spec read(sub(), cowboy_req:req(), cfg()) -> cowboy_req:req().
@@ -113,32 +126,16 @@ read(Sub, Req0, Cfg) ->
 %% The reply is the last expression of the try, so a failure inside the reply cannot lead to
 %% a second reply.
 -spec guarded(sub(), map(), cowboy_req:req(), cfg()) -> cowboy_req:req().
-guarded(Sub, Body, Req, #{muc_domain := MucDomain, room_name_key := NameKey} = Cfg) ->
+guarded(Sub, Body, Req, Cfg) ->
     try
         case geo_locate:cell_for(Body) of
             {ok, Cell, Range} ->
-                %% The name is computed once; the store, the grant and the reply all use it.
-                RoomId = geo_room_name:room_id(NameKey, Cell),
-                case geo_store:touch_room(RoomId, maps:get(precision, Cell)) of
-                    %% Created and updated answer identically (no activity oracle). Any other
-                    %% value is an unexpected state and goes to the catch.
-                    {ok, Outcome} when Outcome =:= created; Outcome =:= updated ->
-                        RoomJid = <<RoomId/binary, "@", MucDomain/binary>>,
-                        case geo_room_access:assign(access_ctx(Cfg), RoomJid, user_jid(Sub, Cfg)) of
-                            ok ->
-                                geo_http_reply:json_ordered(
-                                    200, geo_locate:response(Cell, Range, RoomJid), Req
-                                );
-                            {error, unavailable} ->
-                                unavailable(Req);
-                            {error, failed} ->
-                                internal_error(Req)
-                        end;
-                    {error, mongo_unavailable} ->
-                        unavailable(Req);
-                    {error, write_failed} ->
-                        logger:warning(#{event => locate_store_failed}),
-                        internal_error(Req)
+                UserJid = user_jid(Sub, Cfg),
+                case geo_rate:check_move(UserJid, maps:get(geohash, Cell)) of
+                    ok ->
+                        located(Cell, Range, UserJid, Req, Cfg);
+                    {error, {implausible_move, Seconds}} ->
+                        geo_http_reply:implausible_move(Seconds, Req)
                 end;
             {error, invalid_request} ->
                 geo_http_reply:error_reply(
@@ -158,6 +155,43 @@ guarded(Sub, Body, Req, #{muc_domain := MucDomain, room_name_key := NameKey} = C
     catch
         Class:Reason:Stack ->
             crashed(Class, Reason, Stack, Req)
+    end.
+
+%% Inside the try of guarded/4. The name is computed once; the store, the grant and the reply all
+%% use it.
+-spec located(geo_cell:cell(), geo_cell:range(), binary(), cowboy_req:req(), cfg()) ->
+    cowboy_req:req().
+located(
+    Cell,
+    Range,
+    UserJid,
+    Req,
+    #{muc_domain := MucDomain, room_name_key := NameKey} = Cfg
+) ->
+    RoomId = geo_room_name:room_id(NameKey, Cell),
+    case geo_store:touch_room(RoomId, maps:get(precision, Cell)) of
+        %% Created and updated answer identically (no activity oracle). Any other value is an
+        %% unexpected state and goes to the catch of guarded/4.
+        {ok, Outcome} when Outcome =:= created; Outcome =:= updated ->
+            RoomJid = <<RoomId/binary, "@", MucDomain/binary>>,
+            Ctx = (access_ctx(Cfg))#{move => maps:get(geohash, Cell)},
+            case geo_room_access:assign(Ctx, RoomJid, UserJid) of
+                ok ->
+                    geo_http_reply:json_ordered(
+                        200, geo_locate:response(Cell, Range, RoomJid), Req
+                    );
+                {error, unavailable} ->
+                    unavailable(Req);
+                {error, failed} ->
+                    internal_error(Req);
+                {error, {implausible_move, Seconds}} ->
+                    geo_http_reply:implausible_move(Seconds, Req)
+            end;
+        {error, mongo_unavailable} ->
+            unavailable(Req);
+        {error, write_failed} ->
+            logger:warning(#{event => locate_store_failed}),
+            internal_error(Req)
     end.
 
 -spec access_ctx(cfg()) -> geo_room_access:ctx().

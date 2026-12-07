@@ -19,7 +19,8 @@
         {xmpp_room_owner, "${XMPP_ROOM_OWNER}"},
         {mim_admin_url, "${MONGOOSEIM_ADMIN_URL}"},
         {mim_admin_user, "${MONGOOSEIM_ADMIN_USER}"},
-        {mim_admin_password, "${MONGOOSEIM_ADMIN_PASSWORD}"}
+        {mim_admin_password, "${MONGOOSEIM_ADMIN_PASSWORD}"},
+        {trusted_proxies, "${GEO_TRUSTED_PROXIES}"}
     ]},
     {kernel, [
         {logger_level, info},

@@ -18,6 +18,10 @@
 %% unknown XMPP account) is the same constant 401 body. No www-authenticate header: the
 %% credentials travel in the body, not in an HTTP auth scheme. Nothing is logged per request;
 %% geo_session is called fully qualified (the CT suite fault-injects it with meck).
+%%
+%% Order (ADR-026): method 405, the client IP's bucket 429 (own bucket, separate from POST
+%% /api/session), body 415/413/400, validation. A 429 is answered without reading the body. The
+%% bucket check is total and fails open; the client IP is never logged.
 -module(geo_http_session_renew).
 -behaviour(cowboy_handler).
 
@@ -31,7 +35,7 @@ init(Req0, Cfg) ->
     Req =
         case cowboy_req:method(Req0) of
             <<"POST">> ->
-                read(Req0, Cfg);
+                rate_check(Req0, Cfg);
             _ ->
                 Req1 = cowboy_req:set_resp_header(<<"allow">>, <<"POST">>, Req0),
                 geo_http_reply:error_reply(
@@ -39,6 +43,14 @@ init(Req0, Cfg) ->
                 )
         end,
     {ok, Req, Cfg}.
+
+-spec rate_check(cowboy_req:req(), geo_config:session_cfg()) -> cowboy_req:req().
+rate_check(Req, Cfg) ->
+    Xff = cowboy_req:header(<<"x-forwarded-for">>, Req, undefined),
+    case geo_rate:take_ip(renew, cowboy_req:peer(Req), Xff) of
+        ok -> read(Req, Cfg);
+        {limited, Seconds} -> geo_http_reply:rate_limited(Seconds, Req)
+    end.
 
 -spec read(cowboy_req:req(), geo_config:session_cfg()) -> cowboy_req:req().
 read(Req0, Cfg) ->

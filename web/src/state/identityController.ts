@@ -35,6 +35,8 @@ function mapCreateError(e: ApiError): OnboardError {
     case 'http':
       if (e.status === 400) return 'invalid';
       if (e.status === 409) return 'taken';
+      // The sign-up limit per network (ADR-026), not the server being down.
+      if (e.status === 429) return 'busy';
       if (e.status === 502 || e.status === 503 || e.status === 504) return 'unavailable';
       return 'failed';
     case 'timeout':

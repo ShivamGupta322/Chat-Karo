@@ -78,7 +78,9 @@ function NewView({
   const fieldError: OnboardError | null =
     localError ?? (serverError === 'invalid' || serverError === 'taken' ? serverError : null);
   const alertError =
-    serverError === 'unavailable' || serverError === 'failed' ? serverError : null;
+    serverError === 'unavailable' || serverError === 'failed' || serverError === 'busy'
+      ? serverError
+      : null;
 
   useEffect(() => {
     if (!busy && (error === 'invalid' || error === 'taken')) inputRef.current?.focus();

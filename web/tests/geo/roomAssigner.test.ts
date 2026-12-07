@@ -528,3 +528,142 @@ describe('createRoomAssigner refresh()', () => {
     expect(ctx.reqs).toHaveLength(2);
   });
 });
+
+describe('createRoomAssigner: a refused move (implausible-move, ADR-026)', () => {
+  const refused = (retryAfterMs: number | null): LocateResult =>
+    failure({ kind: 'implausible-move', retryAfterMs });
+
+  it('fails with no room (the previous room is left) and arms one timer', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(answer('u4pruyd'));
+    await flush();
+    assigner.assign(B);
+    reqs[1]?.resolve(refused(120_000));
+    await flush();
+    expect(assigner.getState()).toEqual({
+      status: 'failed',
+      cell: B,
+      reason: 'implausible-move',
+      room: null,
+    });
+    expect(timers.pending.map((t) => t.ms)).toEqual([120_000]);
+  });
+
+  it('retries once the retry-after has passed, with the same cell and no kept room', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(30_000));
+    await flush();
+    timers.fireNext();
+    expect(reqs).toHaveLength(2);
+    expect(reqs[1]?.point).toEqual(CENTRE_A);
+    expect(assigner.getState()).toEqual({ status: 'assigning', cell: A, room: null });
+    reqs[1]?.resolve(answer('u4pruyd'));
+    await flush();
+    expect(assigner.getState()).toMatchObject({ status: 'assigned', cell: A });
+  });
+
+  it.each([
+    [1_000, 5_000],
+    [4_999, 5_000],
+    [5_000, 5_000],
+    [60_000, 60_000],
+    [300_000, 300_000],
+    [null, 60_000],
+  ] as const)('retry-after %s ms waits %s ms', async (retryAfterMs, expected) => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(retryAfterMs));
+    await flush();
+    expect(timers.pending.map((t) => t.ms)).toEqual([expected]);
+  });
+
+  it('900 s from the server is clamped to 300 s by the http client before it gets here', async () => {
+    // parseRetryAfter caps at 300 s; the assigner trusts that and adds no cap of its own.
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(300_000));
+    await flush();
+    expect(timers.pending[0]?.ms).toBe(300_000);
+  });
+
+  it('does not count as an outage: the backoff attempt is untouched', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(10_000));
+    await flush();
+    timers.fireNext();
+    reqs[1]?.resolve(refused(10_000));
+    await flush();
+    timers.fireNext();
+    reqs[2]?.resolve(failure({ kind: 'unavailable', retryAfterMs: null }));
+    await flush();
+    // the first unavailable still starts at 5 s, not after two earlier failures
+    expect(timers.pending.map((t) => t.ms)).toEqual([5_000]);
+  });
+
+  it('the online event does not retry it', async () => {
+    const { assigner, reqs, net, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(60_000));
+    await flush();
+    net.fire();
+    expect(reqs).toHaveLength(1);
+    expect(timers.pending).toHaveLength(1);
+    expect(assigner.getState()).toMatchObject({ status: 'failed', reason: 'implausible-move' });
+  });
+
+  it('a new cell cancels the timer and starts at once', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(60_000));
+    await flush();
+    assigner.assign(B);
+    expect(timers.pending).toHaveLength(0);
+    expect(reqs).toHaveLength(2);
+    expect(reqs[1]?.point).toEqual(CENTRE_B);
+  });
+
+  it('retry() starts at once and drops the timer', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(60_000));
+    await flush();
+    assigner.retry();
+    expect(timers.pending).toHaveLength(0);
+    expect(reqs).toHaveLength(2);
+    expect(assigner.getState()).toEqual({ status: 'assigning', cell: A, room: null });
+  });
+
+  it('dispose() cancels the timer', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(60_000));
+    await flush();
+    assigner.dispose();
+    expect(timers.pending).toHaveLength(0);
+  });
+
+  it('a stale timer (generation changed) does nothing', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(refused(60_000));
+    await flush();
+    const stale = timers.pending[0];
+    assigner.assign(B);
+    stale?.fire();
+    expect(reqs).toHaveLength(2);
+  });
+
+  it('refresh() of a refused move resolves failed and the retry still fires', async () => {
+    const { assigner, reqs, timers } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(answer('u4pruyd'));
+    await flush();
+    const outcome = assigner.refresh();
+    reqs[1]?.resolve(refused(60_000));
+    await expect(outcome).resolves.toBe('failed');
+    expect(timers.pending.map((t) => t.ms)).toEqual([60_000]);
+  });
+});

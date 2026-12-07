@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { TokenStatus } from '../api';
 import type { ConnectionError, ConnectionState } from '../xmpp/types';
 
-export type OnboardError = 'empty' | 'invalid' | 'taken' | 'unavailable' | 'failed';
+export type OnboardError = 'empty' | 'invalid' | 'taken' | 'unavailable' | 'failed' | 'busy';
 
 /** Never holds the XMPP password or the API token: only what the UI needs to show. */
 export interface IdentityState {

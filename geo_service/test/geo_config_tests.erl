@@ -727,3 +727,164 @@ reconcile_test_() ->
 
 save_reconcile_env() ->
     [{K, application:get_env(geo_service, K)} || K <- [reconcile_start_delay_ms]].
+
+%%% rate() ----------------------------------------------------------------------------------
+
+-define(RATE_KEYS, [
+    trusted_proxies,
+    rate_locate,
+    rate_session,
+    rate_renew,
+    jump_max_speed_mps,
+    jump_reset_after_ms,
+    rate_sweep_interval_ms,
+    rate_max_rows
+]).
+
+rate_defaults_test_() ->
+    {setup, fun save_rate_env/0, fun restore_env/1, fun(_) ->
+        [unset(K) || K <- ?RATE_KEYS],
+        [
+            ?_assertEqual(
+                {ok, #{
+                    buckets => #{
+                        locate => #{capacity => 10, interval_ms => 5000},
+                        session => #{capacity => 10, interval_ms => 60000},
+                        renew => #{capacity => 20, interval_ms => 6000}
+                    },
+                    max_speed_mps => 100,
+                    reset_after_ms => 3600000,
+                    sweep_interval_ms => 60000,
+                    max_rows => 100000,
+                    trusted_proxies => []
+                }},
+                geo_config:rate()
+            )
+        ]
+    end}.
+
+%% The .app.src defaults are the same values (the module repeats them for use without the app).
+rate_defaults_match_the_app_file_test() ->
+    {ok, [{application, geo_service, Props}]} = file:consult(app_src()),
+    Env = proplists:get_value(env, Props),
+    {ok, Rate} = with_env([{K, proplists:get_value(K, Env)} || K <- ?RATE_KEYS -- [trusted_proxies]]),
+    ?assertMatch(
+        #{
+            buckets := #{
+                locate := #{capacity := 10, interval_ms := 5000},
+                session := #{capacity := 10, interval_ms := 60000},
+                renew := #{capacity := 20, interval_ms := 6000}
+            },
+            max_speed_mps := 100,
+            reset_after_ms := 3600000,
+            sweep_interval_ms := 60000,
+            max_rows := 100000,
+            trusted_proxies := []
+        },
+        Rate
+    ).
+
+app_src() ->
+    Beam = code:which(geo_config),
+    filename:join([filename:dirname(Beam), "..", "src", "geo_service.app.src"]).
+
+with_env(Pairs) ->
+    Saved = save_rate_env(),
+    try
+        [unset(K) || K <- ?RATE_KEYS],
+        [set(K, V) || {K, V} <- Pairs],
+        geo_config:rate()
+    after
+        restore_env(Saved)
+    end.
+
+rate_valid_values_test_() ->
+    Cases = [
+        {rate_locate, {1, 1}, fun(#{buckets := #{locate := B}}) -> B end, #{
+            capacity => 1, interval_ms => 1
+        }},
+        {rate_locate, {1000000, 86400000}, fun(#{buckets := #{locate := B}}) -> B end, #{
+            capacity => 1000000, interval_ms => 86400000
+        }},
+        {rate_session, {3, 60000}, fun(#{buckets := #{session := B}}) -> B end, #{
+            capacity => 3, interval_ms => 60000
+        }},
+        {rate_renew, {7, 1500}, fun(#{buckets := #{renew := B}}) -> B end, #{
+            capacity => 7, interval_ms => 1500
+        }},
+        {jump_max_speed_mps, 1, fun(#{max_speed_mps := V}) -> V end, 1},
+        {jump_max_speed_mps, 100000, fun(#{max_speed_mps := V}) -> V end, 100000},
+        {jump_reset_after_ms, 60000, fun(#{reset_after_ms := V}) -> V end, 60000},
+        {jump_reset_after_ms, 86400000, fun(#{reset_after_ms := V}) -> V end, 86400000},
+        {rate_sweep_interval_ms, 1000, fun(#{sweep_interval_ms := V}) -> V end, 1000},
+        {rate_sweep_interval_ms, 3600000, fun(#{sweep_interval_ms := V}) -> V end, 3600000},
+        {rate_max_rows, 1000, fun(#{max_rows := V}) -> V end, 1000},
+        {rate_max_rows, 10000000, fun(#{max_rows := V}) -> V end, 10000000}
+    ],
+    [
+        ?_assertEqual({ok, Expected}, begin
+            {ok, Cfg} = with_env([{Key, Value}]),
+            {ok, Pick(Cfg)}
+        end)
+     || {Key, Value, Pick, Expected} <- Cases
+    ].
+
+rate_invalid_values_test_() ->
+    Bad = [
+        {rate_locate, [
+            {0, 5000},
+            {1000001, 5000},
+            {10, 0},
+            {10, 86400001},
+            {10},
+            10,
+            "10",
+            <<"x">>,
+            {1.0, 1},
+            {a, b},
+            undefined
+        ]},
+        {rate_session, [{0, 1}, {1, 0}, 5, {}]},
+        {rate_renew, [{-1, 1}, {1, -1}, [], {1, 2, 3}]},
+        {jump_max_speed_mps, [0, -1, 100001, 1.5, "100", undefined, <<"100">>]},
+        {jump_reset_after_ms, [0, 59999, 86400001, 3600000.0, "3600000", undefined]},
+        {rate_sweep_interval_ms, [0, 999, 3600001, 1.5e3, "60000", undefined]},
+        {rate_max_rows, [0, 999, 10000001, 1.0e5, "100000", undefined]},
+        {trusted_proxies, ["junk", "0.0.0.0/0", "::/0", "10.0.0.0/33", 42, {a}, "1.2.3.4,", [300]]}
+    ],
+    [
+        begin
+            Result = with_env([{Key, Value}]),
+            [
+                ?_assertEqual({error, {bad_config, Key}}, Result),
+                %% the key only, never the value
+                ?_assertEqual(nomatch, string:find(printed(Result), "junk"))
+            ]
+        end
+     || {Key, Values} <- Bad, Value <- Values
+    ].
+
+rate_first_bad_key_wins_test() ->
+    ?assertEqual(
+        {error, {bad_config, trusted_proxies}},
+        with_env([{trusted_proxies, "junk"}, {rate_locate, {0, 0}}, {rate_max_rows, 1}])
+    ),
+    ?assertEqual(
+        {error, {bad_config, rate_locate}},
+        with_env([{rate_locate, {0, 0}}, {rate_max_rows, 1}])
+    ).
+
+rate_trusted_proxies_test_() ->
+    [
+        ?_assertMatch({ok, #{trusted_proxies := []}}, with_env([])),
+        ?_assertMatch({ok, #{trusted_proxies := []}}, with_env([{trusted_proxies, ""}])),
+        ?_assertMatch({ok, #{trusted_proxies := []}}, with_env([{trusted_proxies, <<>>}])),
+        ?_assertMatch({ok, #{trusted_proxies := []}}, with_env([{trusted_proxies, undefined}])),
+        ?_assertMatch(
+            {ok, #{trusted_proxies := [{{172, 20, 0, 0}, 16}, {{203, 0, 113, 5}, 32}]}},
+            with_env([{trusted_proxies, "172.20.9.9/16, 203.0.113.5"}])
+        )
+    ].
+
+save_rate_env() ->
+    [{K, application:get_env(geo_service, K)} || K <- ?RATE_KEYS].

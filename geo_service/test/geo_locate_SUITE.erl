@@ -61,6 +61,14 @@
     reconcile_list_users_fail_safe/1,
     reconcile_mim_down_at_boot/1,
     reconcile_owner_restart_sweeps/1,
+    locate_bucket_429/1,
+    rate_charges_only_the_right_requests/1,
+    jump_far_is_409_and_touches_nothing/1,
+    jump_near_is_fine_and_far_waits_for_speed/1,
+    jump_authoritative_check_under_the_lock/1,
+    failed_grants_leave_no_move_state/1,
+    geo_rate_restart_fails_open/1,
+    rate_state_and_logs_hold_no_identity/1,
     logs_contain_no_coordinates/1
 ]).
 %% logger handler callback
@@ -87,11 +95,19 @@
 -define(A_LNG, "10.4074419").
 -define(B_LAT, "57.6485531").
 -define(B_LNG, "10.4070917").
-%% C and D are in other cells (Paris, Berlin), for the moves.
--define(C_LAT, "48.8566141").
--define(C_LNG, "2.3522219").
--define(D_LAT, "52.5200066").
--define(D_LNG, "13.4049540").
+%% C and D are in the next two cells east of A's (u4pruye, u4pruys), for the moves: the jump check
+%% (ADR-026) is always on, and the cases that move ONE identity between rooms must stay within what
+%% the speed limit allows at once (81.7 m and 163.4 m centre to centre, inside the 215.95 m
+%% allowance). FAR is London (gcpvj0d, 960 978 m from A), for the cases about the jump check itself;
+%% N is about 2.3 km north of A (u4r2hf6, 2 290.55 m).
+-define(C_LAT, "57.6483217").
+-define(C_LNG, "10.4090124").
+-define(D_LAT, "57.6483217").
+-define(D_LNG, "10.4103857").
+-define(FAR_LAT, "51.5073395").
+-define(FAR_LNG, "-0.1284027").
+-define(N_LAT, "57.6687").
+-define(N_LNG, "10.4075").
 -define(SENTINELS, [
     ?A_LAT,
     ?A_LNG,
@@ -101,6 +117,10 @@
     ?C_LNG,
     ?D_LAT,
     ?D_LNG,
+    ?FAR_LAT,
+    ?FAR_LNG,
+    ?N_LAT,
+    ?N_LNG,
     "90.0000173",
     "180.0000419",
     "57.6491999"
@@ -109,6 +129,8 @@
 -define(BODY_B, <<"{\"lat\":", ?B_LAT, ",\"lng\":", ?B_LNG, "}">>).
 -define(BODY_C, <<"{\"lat\":", ?C_LAT, ",\"lng\":", ?C_LNG, "}">>).
 -define(BODY_D, <<"{\"lat\":", ?D_LAT, ",\"lng\":", ?D_LNG, "}">>).
+-define(BODY_FAR, <<"{\"lat\":", ?FAR_LAT, ",\"lng\":", ?FAR_LNG, "}">>).
+-define(BODY_N, <<"{\"lat\":", ?N_LAT, ",\"lng\":", ?N_LNG, "}">>).
 
 all() ->
     [
@@ -139,6 +161,7 @@ all() ->
         slow_user_does_not_block_others,
         owner_restart_forgets,
         {group, reconcile},
+        {group, rate},
         {group, mongo_down},
         {group, crash_injection},
         logs_contain_no_coordinates
@@ -147,6 +170,7 @@ all() ->
 groups() ->
     [
         {mongo_down, [], [mongo_unavailable_503]},
+        {rate, [], rate_cases()},
         {reconcile, [], [
             reconcile_revokes_absent_after_restart,
             reconcile_adopts_present_then_move_revokes,
@@ -209,6 +233,14 @@ end_per_suite(Config) ->
     geo_fake_mim:stop(),
     ok.
 
+init_per_group(rate, Config) ->
+    %% locate bucket {3, 1 s}, speed 100 m/s, reset 60 s (ADR-026)
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config), 3600000, [
+        {rate_locate, {3, 1000}}, {jump_max_speed_mps, 100}, {jump_reset_after_ms, 60000}
+    ]),
+    wait_ready(15000),
+    Config;
 init_per_group(mongo_down, Config) ->
     application:stop(geo_service),
     start_app("127.0.0.1:1", ?config(fake_port, Config)),
@@ -216,6 +248,11 @@ init_per_group(mongo_down, Config) ->
 init_per_group(_Group, Config) ->
     Config.
 
+end_per_group(rate, Config) ->
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config)),
+    wait_ready(15000),
+    ok;
 end_per_group(mongo_down, Config) ->
     application:stop(geo_service),
     start_app(hosts(), ?config(fake_port, Config)),
@@ -233,6 +270,11 @@ end_per_group(_Group, _Config) ->
 init_per_testcase(Case, Config) ->
     IsReconcile = lists:member(Case, reconcile_cases()),
     ok = ensure_reconciler(IsReconcile),
+    %% every rate case starts with empty buckets and no last cell
+    case lists:member(Case, rate_cases()) of
+        true -> ok = reset_rate();
+        false -> ok
+    end,
     delete_all_rooms(),
     ok = geo_fake_mim:set_mode(ok),
     ok = geo_fake_mim:reset(),
@@ -1265,6 +1307,24 @@ restart_app(Config, Delay) ->
     start_app(hosts(), ?config(fake_port, Config), Delay),
     wait_ready(15000).
 
+rate_cases() ->
+    [
+        locate_bucket_429,
+        rate_charges_only_the_right_requests,
+        jump_far_is_409_and_touches_nothing,
+        jump_near_is_fine_and_far_waits_for_speed,
+        jump_authoritative_check_under_the_lock,
+        failed_grants_leave_no_move_state,
+        geo_rate_restart_fails_open,
+        rate_state_and_logs_hold_no_identity
+    ].
+
+%% A restart of the geo_rate child empties its table: full buckets, no last cell.
+reset_rate() ->
+    ok = supervisor:terminate_child(geo_service_sup, geo_rate),
+    {ok, _} = supervisor:restart_child(geo_service_sup, geo_rate),
+    ok.
+
 reconcile_cases() ->
     [
         reconcile_revokes_absent_after_restart,
@@ -1288,6 +1348,209 @@ ensure_reconciler(true) ->
 ensure_reconciler(false) ->
     _ = supervisor:terminate_child(geo_service_sup, geo_reconcile),
     ok.
+
+%%% Rate limits and the jump check (ADR-026; the rate group) -----------------------------------
+%% locate bucket {3, 1 s}, speed 100 m/s, reset 60 s. A = u4pruyd, C = the next cell east (81.7 m),
+%% FAR = London (960 978 m), N = 2 290.55 m north.
+
+locate_bucket_429(_Config) ->
+    Sub = new_sub(),
+    [{200, _, ?BODY_200} = locate_as(Sub, ?BODY_A) || _ <- lists:seq(1, 3)],
+    {429, Headers, Body} = locate_as(Sub, ?BODY_A),
+    <<"1">> = maps:get(<<"retry-after">>, Headers),
+    <<"no-store">> = maps:get(<<"cache-control">>, Headers),
+    <<"application/json">> = maps:get(<<"content-type">>, Headers),
+    #{<<"error">> := <<"rate_limited">>, <<"message">> := <<"Too many requests. Try again later.">>} =
+        json:decode(Body),
+    %% another identity is untouched
+    {200, _, ?BODY_200} = locate_as(new_sub(), ?BODY_A),
+    %% after the retry-after the same identity is served again
+    timer:sleep(1100),
+    {200, _, ?BODY_200} = locate_as(Sub, ?BODY_A).
+
+%% 401, 405 and the query-string 400 come before the bucket and cost nothing; a malformed body
+%% comes after it and costs a token (the limit is on attempts).
+rate_charges_only_the_right_requests(_Config) ->
+    Sub = new_sub(),
+    Token = token_for(Sub),
+    Json = [{"content-type", "application/json"}],
+    WithLen = fun(Body) -> Json ++ [{"content-length", integer_to_list(byte_size(Body))}] end,
+    [
+        {401, _, _} = geo_ct_http:request("POST", "/api/locate", WithLen(?BODY_A), ?BODY_A)
+     || _ <- lists:seq(1, 6)
+    ],
+    [
+        {401, _, _} = geo_ct_http:request(
+            "POST",
+            "/api/locate",
+            [{"authorization", "Bearer not.a.token"} | WithLen(?BODY_A)],
+            ?BODY_A
+        )
+     || _ <- lists:seq(1, 6)
+    ],
+    [
+        {400, _, _} = geo_ct_http:request(
+            "POST", "/api/locate?x=1", [auth(Token) | WithLen(?BODY_A)], ?BODY_A
+        )
+     || _ <- lists:seq(1, 6)
+    ],
+    [
+        {405, _, _} = geo_ct_http:request("GET", "/api/locate", [auth(Token)], <<>>)
+     || _ <- lists:seq(1, 6)
+    ],
+    %% all three tokens of the bucket are still there
+    [{200, _, ?BODY_200} = locate_as(Sub, ?BODY_A) || _ <- lists:seq(1, 3)],
+    {429, _, _} = locate_as(Sub, ?BODY_A),
+    %% a fresh identity: three malformed bodies use the three tokens, the fourth request is limited
+    Sub2 = new_sub(),
+    Bad = <<"{bad">>,
+    Malformed = fun() ->
+        geo_ct_http:request("POST", "/api/locate", [auth(token_for(Sub2)) | WithLen(Bad)], Bad)
+    end,
+    [{400, _, _} = Malformed() || _ <- lists:seq(1, 3)],
+    {429, _, _} = Malformed().
+
+jump_far_is_409_and_touches_nothing(_Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, BodyA} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(BodyA),
+    ok = geo_fake_mim:reset_calls(),
+    1 = count_rooms(),
+    {409, Headers, Body} = locate_as(Sub, ?BODY_FAR),
+    #{
+        <<"error">> := <<"implausible_move">>,
+        <<"message">> := <<"This location is too far from your last one. Try again later.">>
+    } = json:decode(Body),
+    <<"no-store">> = maps:get(<<"cache-control">>, Headers),
+    RetryAfter = binary_to_integer(maps:get(<<"retry-after">>, Headers)),
+    true = RetryAfter >= 58 andalso RetryAfter =< 60,
+    nomatch = string:find(Body, ?FAR_LAT),
+    nomatch = string:find(Body, "gcpvj"),
+    %% rejected before Mongo and before MongooseIM: no admin call, no new rooms document, the
+    %% membership is unchanged
+    [] = ops(),
+    1 = count_rooms(),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    {ok, RoomA} = geo_membership:current(UserJid),
+    %% a plausible move right after is fine (the refusal changed no state)
+    {200, _, BodyC} = locate_as(Sub, ?BODY_C),
+    true = room_of(BodyC) =/= RoomA.
+
+%% 2.29 km at 100 m/s: the excess beyond the allowance takes about 20.7 s.
+jump_near_is_fine_and_far_waits_for_speed(_Config) ->
+    Sub = new_sub(),
+    {200, _, _} = locate_as(Sub, ?BODY_A),
+    {409, Headers, _} = locate_as(Sub, ?BODY_N),
+    RetryAfter = binary_to_integer(maps:get(<<"retry-after">>, Headers)),
+    true = RetryAfter >= 19 andalso RetryAfter =< 21,
+    timer:sleep(RetryAfter * 1000),
+    {200, _, BodyN} = locate_as(Sub, ?BODY_N),
+    #{<<"cell">> := <<"u4r2hf6">>} = json:decode(BodyN).
+
+%% Two requests of one identity at the same time: both pass the lock-free pre-check (nothing is
+%% accepted yet); the second is refused under the user's lock once the first has been granted.
+jump_authoritative_check_under_the_lock(_Config) ->
+    %% load both rooms first (other identities), so that only the 1 s set_member delay is measured
+    {200, _, _} = locate_as(new_sub(), ?BODY_A),
+    {200, _, BodyFar} = locate_as(new_sub(), ?BODY_FAR),
+    RoomFar = room_of(BodyFar),
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    ok = geo_fake_mim:set_mode(slow_member),
+    ok = geo_fake_mim:reset_calls(),
+    Parent = self(),
+    Run = fun(Tag, Body) ->
+        spawn(fun() ->
+            Result = locate_as(Sub, Body),
+            Parent ! {Tag, erlang:monotonic_time(millisecond), Result}
+        end)
+    end,
+    Run(first, ?BODY_A),
+    timer:sleep(50),
+    Run(second, ?BODY_FAR),
+    {_, {200, _, BodyA}} = collect(first),
+    {_, {409, Headers, Body}} = collect(second),
+    #{<<"error">> := <<"implausible_move">>} = json:decode(Body),
+    true = binary_to_integer(maps:get(<<"retry-after">>, Headers)) >= 58,
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    RoomA = room_of(BodyA),
+    %% the far room never got a grant for this user
+    [] = [
+        C
+     || #{op := set_member, vars := #{<<"room">> := R, <<"user">> := U}} = C <-
+            geo_fake_mim:calls(),
+        R =:= RoomFar,
+        U =:= UserJid
+    ].
+
+%% Nothing is written unless the grant succeeded: a 503 or a 500 leaves no last cell, so a far
+%% move afterwards is the identity's first accepted locate.
+failed_grants_leave_no_move_state(_Config) ->
+    Sub = new_sub(),
+    ok = geo_fake_mim:set_mode(http503),
+    {503, _, _} = locate_as(Sub, ?BODY_A),
+    ok = geo_fake_mim:set_mode(unauthorized),
+    {500, _, _} = locate_as(Sub, ?BODY_A),
+    ok = geo_fake_mim:set_mode(ok),
+    timer:sleep(1100),
+    {200, _, _} = locate_as(Sub, ?BODY_FAR),
+    %% and a 409 is not remembered as an accept either: back at A is now the refused move
+    timer:sleep(1100),
+    {409, _, _} = locate_as(Sub, ?BODY_A).
+
+%% geo_rate restarts empty: no bucket, no last cell. Fail open, by design.
+geo_rate_restart_fails_open(_Config) ->
+    Sub = new_sub(),
+    {200, _, _} = locate_as(Sub, ?BODY_A),
+    {409, _, _} = locate_as(Sub, ?BODY_FAR),
+    Old = whereis(geo_rate),
+    true = is_pid(Old),
+    exit(Old, kill),
+    New = wait_restarted_rate(Old, 50),
+    true = New =/= Old,
+    {200, _, _} = locate_as(Sub, ?BODY_FAR).
+
+wait_restarted_rate(_Old, 0) ->
+    ct:fail(geo_rate_not_restarted);
+wait_restarted_rate(Old, N) ->
+    case whereis(geo_rate) of
+        Pid when is_pid(Pid), Pid =/= Old ->
+            Pid;
+        _ ->
+            timer:sleep(50),
+            wait_restarted_rate(Old, N - 1)
+    end.
+
+%% No log event, no status and no table row holds the subject, a cell or a room.
+rate_state_and_logs_hold_no_identity(Config) ->
+    Sub = new_sub(),
+    {200, _, BodyA} = locate_as(Sub, ?BODY_A),
+    {409, _, _} = locate_as(Sub, ?BODY_FAR),
+    [_ | _] = [locate_as(Sub, ?BODY_A) || _ <- lists:seq(1, 4)],
+    geo_rate ! sweep,
+    _ = sys:get_state(geo_rate),
+    timer:sleep(300),
+    Status = lists:flatten(io_lib:format("~0p", [sys:get_status(geo_rate)])),
+    Texts = [Status | texts(events_since(Config))],
+    lists:foreach(
+        fun(T) ->
+            nomatch = string:find(T, binary_to_list(Sub)),
+            nomatch = re_find(T, "u[0-9a-f]{32}"),
+            nomatch = re_find(T, "r_[a-z2-7]{26}"),
+            nomatch = re_find(T, "u4pru|gcpvj|u4r2h"),
+            nomatch = string:find(T, binary_to_list(room_of(BodyA))),
+            nomatch = string:find(T, "chaterl.localhost"),
+            lists:foreach(fun(Needle) -> nomatch = string:find(T, Needle) end, needles())
+        end,
+        Texts
+    ),
+    %% the rate_summary of that sweep was logged, with integers only
+    true = lists:any(fun(T) -> string:find(T, "rate_summary") =/= nomatch end, Texts),
+    %% the table rows hold neither the subject nor its JID
+    Rows = term_to_binary(ets:tab2list(geo_rate)),
+    nomatch = binary:match(Rows, Sub),
+    nomatch = binary:match(Rows, <<"chaterl.localhost">>).
 
 %%% logger handler -----------------------------------------------------------------------
 
@@ -1367,29 +1630,45 @@ start_app(Hosts, FakePort) ->
     start_app(Hosts, FakePort, 3600000).
 
 start_app(Hosts, FakePort, ReconcileDelay) ->
+    start_app(Hosts, FakePort, ReconcileDelay, []).
+
+%% Extra overrides the defaults below. Outside the rate group the limits are generous (most cases
+%% reuse one identity or one IP many times); the jump check is never switched off (ADR-026), so a
+%% case in which one identity jumps far must use a fresh subject per case.
+start_app(Hosts, FakePort, ReconcileDelay, Extra) ->
+    %% Load first: the values in the app file would overwrite settings made before the first load.
+    _ = application:load(geo_service),
+    Base = [
+        {http_ip, "127.0.0.1"},
+        {http_port, "0"},
+        {mongo_hosts, Hosts},
+        {mongo_db, ?DB},
+        {mongo_replica_set, ""},
+        {mongo_user, ""},
+        {mongo_password, ""},
+        {mongo_auth_source, ""},
+        {mongo_tls, ""},
+        {mongo_tls_ca_file, ""},
+        {mongo_pool_size, ""},
+        {jwt_secret, ?JWT_SECRET},
+        {room_name_secret, geo_test_rooms:key_string()},
+        {xmpp_domain, ?DOMAIN},
+        {xmpp_room_owner, "nearby-rooms"},
+        {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},
+        {mim_admin_user, ?ADMIN_USER},
+        {mim_admin_password, ?ADMIN_PASSWORD},
+        {reconcile_start_delay_ms, ReconcileDelay},
+        {rate_locate, {1000000, 1}},
+        {rate_session, {1000000, 1}},
+        {rate_renew, {1000000, 1}},
+        %% The defaults again, so a group's jump settings never carry into later cases.
+        {jump_max_speed_mps, 100},
+        {jump_reset_after_ms, 3600000},
+        {trusted_proxies, ""}
+    ],
     lists:foreach(
         fun({K, V}) -> application:set_env(geo_service, K, V) end,
-        [
-            {http_ip, "127.0.0.1"},
-            {http_port, "0"},
-            {mongo_hosts, Hosts},
-            {mongo_db, ?DB},
-            {mongo_replica_set, ""},
-            {mongo_user, ""},
-            {mongo_password, ""},
-            {mongo_auth_source, ""},
-            {mongo_tls, ""},
-            {mongo_tls_ca_file, ""},
-            {mongo_pool_size, ""},
-            {jwt_secret, ?JWT_SECRET},
-            {room_name_secret, geo_test_rooms:key_string()},
-            {xmpp_domain, ?DOMAIN},
-            {xmpp_room_owner, "nearby-rooms"},
-            {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},
-            {mim_admin_user, ?ADMIN_USER},
-            {mim_admin_password, ?ADMIN_PASSWORD},
-            {reconcile_start_delay_ms, ReconcileDelay}
-        ]
+        lists:ukeymerge(1, lists:ukeysort(1, Extra), lists:ukeysort(1, Base))
     ),
     {ok, _} = application:ensure_all_started(geo_service),
     ok.

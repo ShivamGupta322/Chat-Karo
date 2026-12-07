@@ -57,6 +57,49 @@ describe('planRoomActions', () => {
     },
   );
 
+  it('the same room that this client left itself (desired changed away and back) is joined again', () => {
+    expect(
+      planRoomActions({
+        desired: R1,
+        connected: true,
+        current: { roomJid: R1, status: 'left', leftReason: 'self' },
+      }),
+    ).toEqual([{ kind: 'join', roomJid: R1 }]);
+  });
+
+  it('a self-left same room is not joined while disconnected', () => {
+    expect(
+      planRoomActions({
+        desired: R1,
+        connected: false,
+        current: { roomJid: R1, status: 'left', leftReason: 'self' },
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(['kicked', 'banned', 'removed', 'disconnected', 'other'] as const)(
+    'the same room left for another reason (%s) waits for an explicit retry',
+    (leftReason) => {
+      expect(
+        planRoomActions({
+          desired: R1,
+          connected: true,
+          current: { roomJid: R1, status: 'left', leftReason },
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  it('a failed same room waits for an explicit retry even with a self leftReason', () => {
+    expect(
+      planRoomActions({
+        desired: R1,
+        connected: true,
+        current: { roomJid: R1, status: 'failed', leftReason: 'self' },
+      }),
+    ).toEqual([]);
+  });
+
   it.each(['failed', 'left'] as const)('a %s other room is not left again, only the new one joined', (status) => {
     expect(
       planRoomActions({ desired: R2, connected: true, current: { roomJid: R1, status } }),
@@ -224,6 +267,35 @@ describe('useAreaRoom', () => {
     selfJoined(R1);
     hook.rerender({ desired: null });
     expect(leaveTargets()).toEqual([`${R1}/alice`]);
+    expect(joinTargets()).toHaveLength(1);
+  });
+
+  it('desired null then the same room again: left once, joined once more, status joining then joined', () => {
+    connect();
+    const hook = mount(R1, true);
+    selfJoined(R1);
+    hook.rerender({ desired: null });
+    expect(useRoomStore.getState()).toMatchObject({ roomJid: R1, status: 'left', leftReason: 'self' });
+    hook.rerender({ desired: R1 });
+    expect(joinTargets()).toEqual([`${R1}/alice`, `${R1}/alice`]);
+    expect(leaveTargets()).toEqual([`${R1}/alice`]);
+    expect(useRoomStore.getState().status).toBe('joining');
+    hook.rerender({ desired: R1 });
+    expect(joinTargets()).toHaveLength(2);
+    selfJoined(R1);
+    expect(useRoomStore.getState().status).toBe('joined');
+    expect(joinTargets()).toHaveLength(2);
+  });
+
+  it('a room the client was kicked from is not rejoined on its own', () => {
+    connect();
+    const hook = mount(R1);
+    selfJoined(R1);
+    act(() => {
+      t.pushStanza(presence('alice', ['110', '307'], 'unavailable', R1));
+    });
+    expect(useRoomStore.getState()).toMatchObject({ status: 'left', leftReason: 'kicked' });
+    hook.rerender({ desired: R1 });
     expect(joinTargets()).toHaveLength(1);
   });
 

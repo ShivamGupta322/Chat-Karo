@@ -174,7 +174,9 @@ describe('AreaPanel', () => {
   });
 
   describe('room assignment', () => {
-    const failed = (reason: 'unavailable' | 'offline' | 'identity-invalid' | 'bad-response'): RoomAssignment => ({
+    const failed = (
+      reason: 'unavailable' | 'offline' | 'identity-invalid' | 'bad-response' | 'implausible-move',
+    ): RoomAssignment => ({
       status: 'failed',
       cell: CELL,
       reason,
@@ -199,6 +201,22 @@ describe('AreaPanel', () => {
       panel(LOCATED, { assignment: failed('identity-invalid') });
       expect(screen.getByRole('status')).toHaveTextContent(AREA_TEXT.locateIdentityInvalid);
       expect(screen.queryAllByRole('button')).toHaveLength(0);
+    });
+
+    it('implausible-move shows the too-far text, in the status region, with no button', () => {
+      panel(LOCATED, { assignment: failed('implausible-move') });
+      expect(screen.getByRole('status')).toHaveTextContent(AREA_TEXT.locateTooFar);
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "Nearby can't move you to this area yet. It's too far from your last area for the time that has passed. We'll try again automatically.",
+      );
+      expect(screen.queryAllByRole('button')).toHaveLength(0);
+    });
+
+    it('implausible-move takes precedence over "moved" and shows no raw cell or room', () => {
+      panel({ ...LOCATED, moved: true }, { assignment: failed('implausible-move') });
+      expect(screen.getByRole('status')).toHaveTextContent(AREA_TEXT.locateTooFar);
+      expect(screen.queryByRole('button', { name: AREA_TEXT.switchArea })).toBeNull();
+      expect(screen.getByRole('status').textContent).not.toMatch(/r_[a-z2-7]{26}|@muc/);
     });
 
     it('shows the assigning text for the area, with no button', () => {

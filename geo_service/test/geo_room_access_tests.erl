@@ -55,7 +55,16 @@ room_access_test_() ->
         fun load_to_revoke_casts_room_loaded_once/0,
         fun fast_path_never_casts_room_loaded/0,
         fun failed_load_never_casts_room_loaded/0,
-        fun load_casts_before_owner_exit/0
+        fun load_casts_before_owner_exit/0,
+        fun move_rejected_makes_no_call/0,
+        fun move_accepted_after_grant_before_settle/0,
+        fun move_check_runs_after_acquire_before_grant/0,
+        fun move_grant_failed_never_accepts/0,
+        fun move_grant_unavailable_never_accepts/0,
+        fun move_slow_path_accepts_once/0,
+        fun move_revoke_failure_still_accepted/0,
+        fun no_move_never_calls_geo_rate/0,
+        fun move_rejection_releases_the_lock/0
     ]}.
 
 setup() ->
@@ -457,6 +466,92 @@ loaded() ->
 
 %%% Helpers --------------------------------------------------------------------------------
 
+%%% Impossible-jump check (ADR-026) -------------------------------------------------------
+
+move_ctx() ->
+    (ctx())#{move => <<"u4pruyd">>}.
+
+%% geo_rate is mocked only by the cases that need it (each meck:new costs a compile).
+move_stub(Answers) ->
+    ok = meck:new(geo_rate, []),
+    tstub(Answers).
+
+move_rejected_makes_no_call() ->
+    move_stub(#{check_move => [{error, {implausible_move, 42}}]}),
+    ?assertEqual(
+        {error, {implausible_move, 42}}, geo_room_access:assign(move_ctx(), ?ROOM, ?USER)
+    ),
+    %% no admin call at all, no settle, and the lock is released; accept is never called
+    ?assertEqual([acquire, check_move, release], trace()),
+    ?assertEqual([], targs(accept_move)),
+    ?assertEqual([[?USER, <<"u4pruyd">>]], targs(check_move)),
+    ?assertEqual([], failures()),
+    ?assertEqual([], revokes()).
+
+move_accepted_after_grant_before_settle() ->
+    move_stub(#{settle => [{ok, [?OLD]}]}),
+    ?assertEqual(ok, geo_room_access:assign(move_ctx(), ?ROOM, ?USER)),
+    ?assertEqual(
+        [acquire, check_move, set_member, accept_move, settle, set_none, release], trace()
+    ),
+    ?assertEqual([[?USER, <<"u4pruyd">>]], targs(accept_move)).
+
+move_check_runs_after_acquire_before_grant() ->
+    move_stub(#{}),
+    ok = geo_room_access:assign(move_ctx(), ?ROOM, ?USER),
+    [First, Second, Third | _] = trace(),
+    ?assertEqual([acquire, check_move, set_member], [First, Second, Third]).
+
+move_grant_failed_never_accepts() ->
+    move_stub(#{set_member => [{error, forbidden}]}),
+    ?assertEqual({error, failed}, geo_room_access:assign(move_ctx(), ?ROOM, ?USER)),
+    ?assertEqual([acquire, check_move, set_member, release], trace()),
+    ?assertEqual([], targs(accept_move)).
+
+move_grant_unavailable_never_accepts() ->
+    move_stub(#{set_member => [{error, unavailable}]}),
+    ?assertEqual({error, unavailable}, geo_room_access:assign(move_ctx(), ?ROOM, ?USER)),
+    ?assertEqual([], targs(accept_move)).
+
+move_slow_path_accepts_once() ->
+    move_stub(#{set_member => [{error, room_not_found}, ok]}),
+    ?assertEqual(ok, geo_room_access:assign(move_ctx(), ?ROOM, ?USER)),
+    ?assertEqual(1, length(targs(accept_move))),
+    ?assertEqual(1, length(targs(check_move))),
+    %% after the second set_member, before settle
+    ?assertEqual(
+        [
+            acquire,
+            check_move,
+            set_member,
+            create_room,
+            configure_room,
+            exit_room,
+            set_member,
+            accept_move,
+            settle,
+            release
+        ],
+        trace()
+    ).
+
+move_revoke_failure_still_accepted() ->
+    move_stub(#{settle => [{ok, [?OLD]}], set_none => [{error, unavailable}], requeue => [ok]}),
+    ?assertEqual(ok, geo_room_access:assign(move_ctx(), ?ROOM, ?USER)),
+    ?assertEqual(1, length(targs(accept_move))).
+
+no_move_never_calls_geo_rate() ->
+    move_stub(#{settle => [{ok, [?OLD]}]}),
+    ?assertEqual(ok, geo_room_access:assign(ctx(), ?ROOM, ?USER)),
+    ?assertEqual([], targs(check_move)),
+    ?assertEqual([], targs(accept_move)),
+    ?assertEqual([], meck:history(geo_rate)).
+
+move_rejection_releases_the_lock() ->
+    move_stub(#{check_move => [{error, {implausible_move, 1}}]}),
+    {error, {implausible_move, 1}} = geo_room_access:assign(move_ctx(), ?ROOM, ?USER),
+    ?assertEqual(release, lists:last(trace())).
+
 ctx() ->
     #{
         admin => #{},
@@ -509,7 +604,9 @@ tstub(Answers) ->
         create_room => [ok],
         configure_room => [ok],
         exit_room => [ok],
-        register_user => [ok]
+        register_user => [ok],
+        check_move => [ok],
+        accept_move => [ok]
     },
     All = maps:merge(Defaults, Answers),
     true = ets:insert(?TRACE, [{{answers, F}, Seq} || {F, Seq} <- maps:to_list(All)]),
@@ -528,6 +625,13 @@ tstub(Answers) ->
             {geo_xmpp_admin, register_user, 5}
         ]
     ),
+    case whereis(geo_rate_meck) of
+        undefined ->
+            ok;
+        _ ->
+            meck:expect(geo_rate, check_move, traced(check_move, 2)),
+            meck:expect(geo_rate, accept_move, traced(accept_move, 2))
+    end,
     ok.
 
 traced(Name, 1) -> fun(A) -> hit(Name, [A]) end;

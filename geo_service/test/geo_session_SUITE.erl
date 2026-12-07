@@ -40,6 +40,14 @@
     renew_crash_is_sanitised/1,
     session_crash_is_sanitised/1,
     renew_mongo_unavailable_503/1,
+    session_bucket_429/1,
+    session_429_does_not_read_the_body/1,
+    renew_has_its_own_bucket/1,
+    method_405_costs_no_token/1,
+    xff_ignored_without_trusted_proxies/1,
+    xff_used_behind_a_trusted_proxy/1,
+    xff_garbage_stops_at_the_proxy/1,
+    rate_summary_holds_counts_only/1,
     logs_contain_no_secrets/1
 ]).
 %% logger handler callback
@@ -77,11 +85,24 @@ all() ->
         renew_crash_is_sanitised,
         session_crash_is_sanitised,
         {group, mongo_down},
+        {group, rate},
         logs_contain_no_secrets
     ].
 
 groups() ->
-    [{mongo_down, [], [mongo_unavailable_503, renew_mongo_unavailable_503]}].
+    [
+        {mongo_down, [], [mongo_unavailable_503, renew_mongo_unavailable_503]},
+        {rate, [], [
+            session_bucket_429,
+            session_429_does_not_read_the_body,
+            renew_has_its_own_bucket,
+            method_405_costs_no_token,
+            xff_ignored_without_trusted_proxies,
+            xff_used_behind_a_trusted_proxy,
+            xff_garbage_stops_at_the_proxy,
+            rate_summary_holds_counts_only
+        ]}
+    ].
 
 init_per_suite(Config) ->
     Hosts = hosts(),
@@ -135,15 +156,28 @@ end_per_suite(Config) ->
 init_per_group(mongo_down, Config) ->
     application:stop(geo_service),
     start_app("127.0.0.1:1", ?config(fake_port, Config)),
+    Config;
+init_per_group(rate, Config) ->
+    %% Small buckets: session 3 per minute, renew 2 per minute (ADR-026).
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config), [
+        {rate_session, {3, 60000}}, {rate_renew, {2, 60000}}
+    ]),
+    wait_ready(15000),
     Config.
 
-end_per_group(mongo_down, Config) ->
+end_per_group(Group, Config) when Group =:= mongo_down; Group =:= rate ->
     application:stop(geo_service),
     start_app(hosts(), ?config(fake_port, Config)),
     wait_ready(15000),
     ok.
 
-init_per_testcase(_Case, Config) ->
+init_per_testcase(Case, Config) ->
+    %% Every rate case starts with empty buckets (a geo_rate restart empties the table).
+    case lists:member(Case, rate_cases()) of
+        true -> ok = reset_rate();
+        false -> ok
+    end,
     geo_fake_mim:set_mode(ok),
     geo_fake_mim:reset(),
     delete_all_profiles(),
@@ -154,6 +188,23 @@ end_per_testcase(_Case, _Config) ->
     catch meck:unload(),
     geo_fake_mim:set_mode(ok),
     delete_all_profiles(),
+    ok.
+
+rate_cases() ->
+    [
+        session_bucket_429,
+        session_429_does_not_read_the_body,
+        renew_has_its_own_bucket,
+        method_405_costs_no_token,
+        xff_ignored_without_trusted_proxies,
+        xff_used_behind_a_trusted_proxy,
+        xff_garbage_stops_at_the_proxy,
+        rate_summary_holds_counts_only
+    ].
+
+reset_rate() ->
+    ok = supervisor:terminate_child(geo_service_sup, geo_rate),
+    {ok, _} = supervisor:restart_child(geo_service_sup, geo_rate),
     ok.
 
 %%% Cases --------------------------------------------------------------------------------
@@ -602,8 +653,160 @@ logs_contain_no_secrets(_Config) ->
         end,
         Secrets
     ),
+    %% Client addresses are never logged (ADR-026): not in any event of the whole suite.
+    lists:foreach(
+        fun(Text) ->
+            nomatch = string:find(Text, "198.51.100."),
+            nomatch = string:find(Text, "6.6.6.6"),
+            nomatch = string:find(Text, "7.7.7.7")
+        end,
+        Texts
+    ),
     true = lists:any(fun(T) -> string:find(T, "session_created") =/= nomatch end, Texts),
     true = lists:any(fun(T) -> string:find(T, "[REDACTED]") =/= nomatch end, Texts).
+
+%%% Rate limits (ADR-026; the rate group: session {3, 60 s}, renew {2, 60 s}) ---------------
+
+%% A request that fails validation still costs a token: the limit is on attempts.
+session_bucket_429(_Config) ->
+    Bad = <<"{\"nickname\":\"a\"}">>,
+    Send = fun() -> raw("POST", json_headers(Bad), Bad) end,
+    [{400, _, _} = Send() || _ <- lists:seq(1, 3)],
+    {429, Headers, Body} = Send(),
+    #{<<"error">> := <<"rate_limited">>, <<"message">> := <<"Too many requests. Try again later.">>} =
+        json:decode(Body),
+    <<"no-store">> = maps:get(<<"cache-control">>, Headers),
+    <<"application/json">> = maps:get(<<"content-type">>, Headers),
+    RetryAfter = binary_to_integer(maps:get(<<"retry-after">>, Headers)),
+    true = RetryAfter >= 58 andalso RetryAfter =< 60,
+    %% still limited, and a denied request costs nothing
+    {429, _, _} = Send(),
+    %% a valid request is limited too
+    {429, _, _} = post_json(#{<<"nickname">> => <<"Valid_1">>}),
+    %% no admin call and no profile for a limited request
+    [] = geo_fake_mim:calls().
+
+%% A 429 is answered without reading the body: a body the handler would have refused with 413
+%% still gets the 429.
+session_429_does_not_read_the_body(_Config) ->
+    Small = <<"{}">>,
+    [{400, _, _} = raw("POST", json_headers(Small), Small) || _ <- lists:seq(1, 3)],
+    Big = binary:copy(<<"a">>, 2048),
+    {429, _, B} = raw("POST", json_headers(Big), Big),
+    #{<<"error">> := <<"rate_limited">>} = json:decode(B),
+    %% and, below the limit, the same body is the 413 it always was
+    ok = reset_rate(),
+    {413, _, _} = raw("POST", json_headers(Big), Big).
+
+renew_has_its_own_bucket(_Config) ->
+    Bad = <<"{\"jid\":\"a\"}">>,
+    Renew = fun() -> raw_to(?RENEW_PATH, "POST", json_headers(Bad), Bad) end,
+    {400, _, _} = Renew(),
+    {400, _, _} = Renew(),
+    {429, Headers, Body} = Renew(),
+    #{<<"error">> := <<"rate_limited">>} = json:decode(Body),
+    RetryAfter = binary_to_integer(maps:get(<<"retry-after">>, Headers)),
+    true = RetryAfter >= 58 andalso RetryAfter =< 60,
+    %% the sign-up bucket is untouched
+    {400, _, _} = raw("POST", json_headers(<<"{}">>), <<"{}">>).
+
+method_405_costs_no_token(_Config) ->
+    [{405, _, _} = raw("GET", [{"content-length", "0"}], <<>>) || _ <- lists:seq(1, 10)],
+    [
+        {405, _, _} = raw_to(?RENEW_PATH, "PUT", [{"content-length", "0"}], <<>>)
+     || _ <- lists:seq(1, 10)
+    ],
+    {400, _, _} = raw("POST", json_headers(<<"{}">>), <<"{}">>),
+    {400, _, _} = raw_to(?RENEW_PATH, "POST", json_headers(<<"{}">>), <<"{}">>).
+
+%% trusted_proxies is empty: X-Forwarded-For is client-supplied and ignored.
+xff_ignored_without_trusted_proxies(_Config) ->
+    Body = <<"{}">>,
+    Send = fun(Xff) -> raw("POST", [{"x-forwarded-for", Xff} | json_headers(Body)], Body) end,
+    {400, _, _} = Send("198.51.100.1"),
+    {400, _, _} = Send("198.51.100.1"),
+    {400, _, _} = Send("198.51.100.1"),
+    {429, _, _} = Send("198.51.100.1"),
+    {429, _, _} = Send("198.51.100.2"),
+    {429, _, _} = Send("6.6.6.6, 198.51.100.3").
+
+xff_used_behind_a_trusted_proxy(Config) ->
+    with_trusted_proxies("127.0.0.1/32", Config, fun() ->
+        Body = <<"{}">>,
+        Send = fun(Xff) -> raw("POST", [{"x-forwarded-for", Xff} | json_headers(Body)], Body) end,
+        %% separate clients, separate buckets
+        [{400, _, _} = Send("198.51.100.1") || _ <- lists:seq(1, 3)],
+        {429, _, _} = Send("198.51.100.1"),
+        {400, _, _} = Send("198.51.100.2"),
+        %% only the right-most untrusted hop counts: a spoofed left entry changes nothing
+        {429, _, _} = Send("6.6.6.6, 198.51.100.1"),
+        {429, _, _} = Send("7.7.7.7, 198.51.100.1"),
+        {400, _, _} = Send("6.6.6.6, 198.51.100.2"),
+        %% a trusted hop is skipped
+        {429, _, _} = Send("198.51.100.1, 127.0.0.1"),
+        %% no header at all: the proxy itself is the client, its own bucket
+        {400, _, _} = raw("POST", json_headers(Body), Body)
+    end).
+
+%% An unparsable right-most hop stops at the proxy: the client cannot pick its bucket with junk.
+xff_garbage_stops_at_the_proxy(Config) ->
+    with_trusted_proxies("127.0.0.1/32", Config, fun() ->
+        Body = <<"{}">>,
+        Send = fun(Xff) -> raw("POST", [{"x-forwarded-for", Xff} | json_headers(Body)], Body) end,
+        [{400, _, _} = Send("198.51.100.1, junk") || _ <- lists:seq(1, 3)],
+        %% all of those landed in the proxy's bucket, not in .1's
+        {429, _, _} = Send("198.51.100.9, other-junk"),
+        {429, _, _} = raw("POST", json_headers(Body), Body),
+        {400, _, _} = Send("198.51.100.1")
+    end).
+
+%% The sweep logs one summary with integers only; no address, key or user in it.
+rate_summary_holds_counts_only(_Config) ->
+    Body = <<"{}">>,
+    Send = fun() ->
+        raw("POST", [{"x-forwarded-for", "198.51.100.1"} | json_headers(Body)], Body)
+    end,
+    [Send() || _ <- lists:seq(1, 5)],
+    Mark = length(geo_fake_mim:log_events()),
+    geo_rate ! sweep,
+    _ = sys:get_state(geo_rate),
+    timer:sleep(200),
+    New = lists:nthtail(Mark, geo_fake_mim:log_events()),
+    [#{msg := {report, #{event := rate_summary} = Summary}}] = [
+        E
+     || #{msg := {report, #{event := rate_summary}}} = E <- New
+    ],
+    2 = maps:get(session, Summary),
+    0 = maps:get(renew, Summary),
+    0 = maps:get(locate, Summary),
+    0 = maps:get(jump, Summary),
+    true = lists:all(
+        fun({_K, V}) -> is_integer(V) end, [KV || {K, _} = KV <- maps:to_list(Summary), K =/= event]
+    ),
+    nomatch = string:find(lists:flatten(io_lib:format("~0p", [New])), "198.51.100").
+
+json_headers(Body) ->
+    [
+        {"content-type", "application/json"},
+        {"content-length", integer_to_list(byte_size(Body))}
+    ].
+
+%% Restart the application with trusted_proxies set, run Fun, then restore the group's setup.
+with_trusted_proxies(Trusted, Config, Fun) ->
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config), [
+        {rate_session, {3, 60000}}, {rate_renew, {2, 60000}}, {trusted_proxies, Trusted}
+    ]),
+    wait_ready(15000),
+    try
+        Fun()
+    after
+        application:stop(geo_service),
+        start_app(hosts(), ?config(fake_port, Config), [
+            {rate_session, {3, 60000}}, {rate_renew, {2, 60000}}
+        ]),
+        wait_ready(15000)
+    end.
 
 %%% logger handler -----------------------------------------------------------------------
 
@@ -629,30 +832,42 @@ reachable(Hosts) ->
     end.
 
 start_app(Hosts, FakePort) ->
+    start_app(Hosts, FakePort, []).
+
+%% Extra overrides the defaults below: every case outside the rate group has generous limits
+%% (one test identity, one IP, many requests), so only the rate group sees a limit.
+start_app(Hosts, FakePort, Extra) ->
+    %% Load first: the values in the app file would overwrite settings made before the first load.
+    _ = application:load(geo_service),
+    Base = [
+        {http_ip, "127.0.0.1"},
+        {http_port, "0"},
+        {mongo_hosts, Hosts},
+        {mongo_db, ?DB},
+        {mongo_replica_set, ""},
+        {mongo_user, ""},
+        {mongo_password, ""},
+        {mongo_auth_source, ""},
+        {mongo_tls, ""},
+        {mongo_tls_ca_file, ""},
+        {mongo_pool_size, ""},
+        {jwt_secret, ?JWT_SECRET},
+        {room_name_secret, geo_test_rooms:key_string()},
+        {xmpp_domain, ?DOMAIN},
+        {xmpp_room_owner, "nearby-rooms"},
+        {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},
+        {mim_admin_user, ?ADMIN_USER},
+        {mim_admin_password, ?ADMIN_PASSWORD},
+        %% No reconciliation sweep during this suite (ADR-022).
+        {reconcile_start_delay_ms, 3600000},
+        {rate_locate, {1000000, 1}},
+        {rate_session, {1000000, 1}},
+        {rate_renew, {1000000, 1}},
+        {trusted_proxies, ""}
+    ],
     lists:foreach(
         fun({K, V}) -> application:set_env(geo_service, K, V) end,
-        [
-            {http_ip, "127.0.0.1"},
-            {http_port, "0"},
-            {mongo_hosts, Hosts},
-            {mongo_db, ?DB},
-            {mongo_replica_set, ""},
-            {mongo_user, ""},
-            {mongo_password, ""},
-            {mongo_auth_source, ""},
-            {mongo_tls, ""},
-            {mongo_tls_ca_file, ""},
-            {mongo_pool_size, ""},
-            {jwt_secret, ?JWT_SECRET},
-            {room_name_secret, geo_test_rooms:key_string()},
-            {xmpp_domain, ?DOMAIN},
-            {xmpp_room_owner, "nearby-rooms"},
-            {mim_admin_url, "http://127.0.0.1:" ++ integer_to_list(FakePort) ++ "/api/graphql"},
-            {mim_admin_user, ?ADMIN_USER},
-            {mim_admin_password, ?ADMIN_PASSWORD},
-            %% No reconciliation sweep during this suite (ADR-022).
-            {reconcile_start_delay_ms, 3600000}
-        ]
+        lists:ukeymerge(1, lists:ukeysort(1, Extra), lists:ukeysort(1, Base))
     ),
     {ok, _} = application:ensure_all_started(geo_service),
     ok.

@@ -63,11 +63,10 @@ In production a reverse proxy (Caddy or nginx) terminates TLS and routes `/api` 
 ### Locate & join
 1. Client gets a fix from `navigator.geolocation.watchPosition` and turns it into a precision-7 cell with `cellFor`; the raw fix is discarded inside `geo/`.
 2. On a committed cell change (the ADR-013 triggers, plus a retry after an error) `geo/roomAssigner` posts `{lat, lng}` = **the centre of that cell** (never the raw fix) through `api/locate.ts` and `withToken` (JWT auth), and aborts any earlier request (ADR-019 D3).
-3. geo_service (Phase 3d implements validation, the cell, the rooms upsert and the reply; Phase 3f adds the room access step below; rate limit, jump check, `geo_room` and places are not built yet):
+3. geo_service (Phase 3d implements validation, the cell, the rooms upsert and the reply; Phase 3f adds the room access step below; Phase 4b adds the rate limit and the jump check; places are not built yet):
    - validates input (lat ∈ [-90,90], lng ∈ [-180,180], accuracy sane);
-   - checks rate limit + impossible-jump against the user's *last cell centre and timestamp* (ETS — no raw coords kept);
+   - **Phase 4b (ADR-026):** takes a token from the user's bucket (`geo_rate:take_user/2`, 429 + `retry-after` when empty, before the body is read) and, after validation, checks the move against the user's *last accepted cell and its time* (`geo_rate:check_move/2`, 409 `implausible_move` + `retry-after`; a lock-free pre-check before any Mongo or MongooseIM call, repeated under the user's lock in `geo_room_access:assign/3`; the row is written by `geo_rate:accept_move/2` right after the grant succeeded). Both run in the request process against `geo_rate`'s public ETS table, are total and fail open, and never log;
    - encodes geohash at the range's precision; computes the room JID;
-   - ensures a `geo_room` process exists for the cell (starts it on demand);
    - upserts the `rooms` document; returns `{cell, room_jid, neighbours?, places_nearby}`.
    - **discards lat/lng.**
    - **Phase 3f (ADR-020): makes the caller a `member` of the cell's members-only room before answering 200** (`geo_room_access:grant/3`, 8 s deadline): one admin call when the room is loaded, otherwise create (as the room-owner account), configure, owner leaves, set member. MongooseIM unavailable or too slow is 503, any other failure 500.
@@ -81,7 +80,9 @@ at once. After that, `/api/locate` is called only when a fix is at least a margi
 (`max(25 m, min(accuracy, 100 m))`) and its cell stays the candidate for 10 s; a different candidate restarts the dwell, and
 fixes with accuracy above 1000 m never switch by themselves (they offer "Switch to my new area"). The panel says
 "Moving into Area X…" during the dwell and "You entered Area X." for 10 s after the switch. A heartbeat locate is deferred
-to slice 4c. The server rate-limits regardless (slice 4b).
+to slice 4c. The server rate-limits regardless (slice 4b, ADR-026): a client that moves faster than 100 m/s after a quantisation allowance gets 409 `implausible_move`; it leaves the old room, shows "too far" and retries by itself at `retry-after`. A room the client left itself (`room-left` reason `self`) is rejoined
+automatically when it becomes the desired room again (for example walking back after a refused jump, or an outage that
+recovers into the same room); a room it was removed from (kick, ban, 321, disconnect) still waits for "Join again".
 
 ### Messaging
 Pure XMPP: `groupchat` messages to the room JID; MongooseIM fans out. History via MAM (MUC archive),
@@ -108,12 +109,10 @@ geo_service_sup (one_for_one)
 │   ├── mc_pool_sup           # = geo_mongo_pool_sup: simple_one_for_one, TEMPORARY pool children (ADR-016 quirk 9)
 │   ├── geo_mongo             # mongodb-erlang topology (registered geo_mongo_topology)
 │   └── geo_mongo_probe       # pings Mongo every 5 s, publishes up/down in ETS (readiness), reaps abandoned heartbeat connections
+├── geo_rate                  # owns the public ETS table geo_rate: token buckets, last accepted cell per user, counters; sweeps it (ADR-026)
 ├── geo_membership            # owns ETS table: user JID → {current cell room, pending revokes}; per-user lock for /api/locate (ADR-021)
 ├── geo_reconcile             # membership reconciliation: sweep on start / after a geo_membership restart, per room on load (ADR-022)
-├── geo_rate                  # owns ETS table: user → {last_cell_centre, last_ts, tokens}
-├── geo_room_sup (simple_one_for_one)
-│   └── geo_room  ×N          # one gen_server per active cell; idle timeout → stop
-├── geo_room_registry         # local cell → pid registry (ETS owned by this process, monitors rooms)
+├── geo_room_janitor          # (slice 4d-1) one timer, Mongo-driven idle room retirement; no per-cell processes (ADR-025)
 └── geo_http                  # Cowboy listener (ranch) — handlers are short-lived per request
 ```
 
@@ -174,6 +173,8 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 
 **Status (Phase 3g):** room names are opaque (ADR-023). Every cell room is `r_` + 26 base32 characters of HMAC-SHA256(`ROOM_NAME_SECRET`, cell), computed only by `geo_room_name`; geo_service refuses to start without the key (`bad_config room_name_secret`; it must differ from `JWT_SECRET`) and the key is a redaction secret, never in the session handlers' config. The rooms document is `{_id, precision, createdAt, lastActiveAt}` (no geohash, no centre; `center_2dsphere` dropped). The cell guards of ADR-021/022 are format checks. Remaining residuals (spoofing through `/api/locate`, past-visitor occupant-count monitoring, IQ restore bypassing the reconciler) are listed in ADR-023.
 
+**Status (Phase 4b):** `geo_rate` (ADR-026) is a supervised gen_server between `geo_mongo_sup` and `geo_membership` that owns the public ETS table `geo_rate`; the request processes read and write it with atomic `ets` calls, so a check never calls a process and never waits. Per-user locate bucket (10, one per 5 s), per-client-IP session bucket (10, one per minute) and renew bucket (20, one per 6 s), as GCRA over monotonic milliseconds (which are negative: 0 never means empty). The impossible-jump check compares the new cell's centre with the user's last accepted cell and time (haversine; allowance = half the sum of the two cell diagonals; 100 m/s; skipped after 1 h) and runs twice: lock-free before Mongo, and under the user's lock in `geo_room_access:assign/3`. Keys are HMAC-SHA256 pseudonyms under a per-boot key kept in the table; a sweep every 60 s bounds the table, `rate_max_rows` caps it (fail open), a restart empties it (fail open). `GEO_TRUSTED_PROXIES` is validated by `geo_config:rate/0`; empty in dev. Logs: `rate_summary` (integers) and `rate_table_full` only.
+
 `geohash` API (pure; no logging, no processes; matches `web/src/geo/geohash.ts`):
 
 | Function | Returns |
@@ -198,10 +199,10 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | `geo_mongo_probe` | gen_server owning the `geo_mongo_status` ETS table (up/down), probes every 5 s, reaps abandoned heartbeat connections |
 | `geo_mongo_reaper` | Pure: finds the driver monitor's abandoned heartbeat `mc_worker` processes and picks those older than 30 s (ADR-016 quirk 10) |
 | `geo_log_redact` | Logger primary filter that redacts the configured secrets plus run-time patterns (xp1_ passwords, JWTs) and, as a backstop, coordinate-named map values and JSON text |
-| `geo_rate` | Token-bucket rate limit + impossible-jump check (ETS) |
-| `geo_room` | Per-cell gen_server: activity tracking, idle shutdown, slow-mode settings |
-| `geo_room_sup` | Starts/stops `geo_room` children on demand |
-| `geo_config` | The only reader of app env; validates `http_ip` / `http_port`, the `mongo_*` keys and `session/0` (JWT secret, XMPP domain, admin API) |
+| `geo_rate` | Supervised gen_server owning the public `geo_rate` ETS table; `take_user/2`, `take_ip/3`, `check_move/2`, `accept_move/2` run in the request process (total, fail open, never log); pure `gcra/3`, `pseudonym/2`; sweeps expired rows, logs `rate_summary` / `rate_table_full` (integers only); `format_status/1` reduces the state to a row count; the only writer of the table (ADR-026) |
+| `geo_move` | Pure impossible-jump arithmetic: `verdict/4` (ok, or reject with the time to wait), haversine `distance_m/2`, `diagonal_m/1`; inputs are geohashes and times, no coordinate leaves it (ADR-026) |
+| `geo_client_ip` | Pure client-IP resolution: peer, trusted proxies and `X-Forwarded-For` (`resolve/3`), `bucket_key/1` (IPv4, IPv6 /64), `parse_cidrs/1`, `in_any/2` (ADR-026) |
+| `geo_config` | The only reader of app env; validates `http_ip` / `http_port`, the `mongo_*` keys, `session/0` (JWT secret, XMPP domain, admin API) and `rate/0` (limits, jump parameters, `GEO_TRUSTED_PROXIES`) |
 | `geo_http` | Embedded ranch listener and routes |
 | `geo_http_reply` | JSON replies and security headers |
 | `geo_http_*` | Cowboy handlers: `health`, `ready`, `not_found`, `session`, `session_renew`, `locate`, and later `places`, `report` |
@@ -225,9 +226,9 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 
 | Method | Path | Body → Response |
 |---|---|---|
-| POST | `/api/session` | `{nickname}` → `201 {nickname, jid, xmpp_password, token, token_type:"Bearer", expires_in:3600}`; errors `400 invalid_json / invalid_request / invalid_nickname`, `405`, `409 nickname_taken` (also for reserved names), `413`, `415`, `503` (+ `retry-after: 5`), `500`. Body cap 1024 bytes. Never logged |
-| POST | `/api/session/renew` | `{jid, xmpp_password}` → `200 {nickname, token, token_type:"Bearer", expires_in:3600}`; errors `400 invalid_json / invalid_request`, `401 invalid_credentials` (one constant body for every credential failure), `405`, `413`, `415`, `503` (+ `retry-after: 5`), `500`. Body cap 1024 bytes. Never logged |
-| POST | `/api/locate` | `Authorization: Bearer`, `{lat, lng, range?, accuracy?}` → `200 {cell, precision, range, room_jid}` (same bytes for a new and an existing room); errors `401` (+ `www-authenticate`), `400 invalid_json / invalid_request / invalid_location`, `405`, `413`, `415`, `503` (+ `retry-after: 5`; also when MongooseIM is unavailable or the 8 s room-access deadline passes), `500` (also on a room-access failure). Only `u`+32-hex subjects are accepted (any other subject: `401` `invalid_token`). Body cap 256 bytes. Never logged. `places` / neighbours come later |
+| POST | `/api/session` | `{nickname}` → `201 {nickname, jid, xmpp_password, token, token_type:"Bearer", expires_in:3600}`; errors `400 invalid_json / invalid_request / invalid_nickname`, `405`, `409 nickname_taken` (also for reserved names), `413`, `415`, `429 rate_limited` (+ `retry-after`; per client IP, burst 10 then 1 per minute, answered before the body is read), `503` (+ `retry-after: 5`), `500`. Body cap 1024 bytes. Never logged |
+| POST | `/api/session/renew` | `{jid, xmpp_password}` → `200 {nickname, token, token_type:"Bearer", expires_in:3600}`; errors `400 invalid_json / invalid_request`, `401 invalid_credentials` (one constant body for every credential failure), `405`, `413`, `415`, `429 rate_limited` (+ `retry-after`; per client IP, burst 20 then 1 per 6 s), `503` (+ `retry-after: 5`), `500`. Body cap 1024 bytes. Never logged |
+| POST | `/api/locate` | `Authorization: Bearer`, `{lat, lng, range?, accuracy?}` → `200 {cell, precision, range, room_jid}` (same bytes for a new and an existing room); errors `401` (+ `www-authenticate`), `400 invalid_json / invalid_request / invalid_location`, `405`, `409 implausible_move` (+ `retry-after`, at most 3600; the move is too fast for the time since the last accepted locate), `413`, `415`, `429 rate_limited` (+ `retry-after`; per user, burst 10 then 1 per 5 s, answered before the body is read), `503` (+ `retry-after: 5`; also when MongooseIM is unavailable or the 8 s room-access deadline passes), `500` (also on a room-access failure). Only `u`+32-hex subjects are accepted (any other subject: `401` `invalid_token`). Body cap 256 bytes. Never logged. `places` / neighbours come later |
 | GET | `/api/rooms/nearby?cell=…` | → active rooms in neighbouring cells |
 | GET | `/api/places?cell=…` | → named places in/near cell |
 | POST | `/api/report` | `{room_jid, message_id, reason}` → `204` |
@@ -307,7 +308,7 @@ State flow: `useLocation` (assesses each fix against the committed cell) → `us
   password is returned once and never logged; bodies of `/api/session` and of the admin API are never logged.
 - No CORS: the client calls `/api/` same-origin (Vite proxy in dev, reverse proxy in production).
 - Input validation at every HTTP handler; message length limits enforced in MongooseIM config + client.
-- Rate limits: per-user locate (token bucket), per-room slow mode, MongooseIM traffic shaping.
+- Rate limits (ADR-026): per-user locate and per-client-IP sign-up / renew token buckets, plus the impossible-jump check, in `geo_rate`; per-room slow mode and MongooseIM traffic shaping come later. The client IP is the TCP peer, or the right-most untrusted `X-Forwarded-For` hop when the peer is listed in `GEO_TRUSTED_PROXIES` (empty = ignore the header; only ever the reverse proxy's own address). Table keys are HMAC pseudonyms; no IP, user, cell or room is logged.
 - No coordinates in logs, DB, or XMPP stanzas.
 - MUC rooms are created only by geo_service through the room-owner account and are members-only, unlisted and hardened (ADR-020); never put a place name or cell in a room title or description.
 - The admin client reaches the locate handler only for room membership; its bodies, the owner's random password, and a room JID together with a subject are never logged.

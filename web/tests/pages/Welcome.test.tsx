@@ -141,6 +141,19 @@ describe('Welcome: new', () => {
     expect(screen.getByLabelText(IDENTITY_TEXT.nicknameLabel)).not.toHaveAttribute('aria-invalid');
   });
 
+  it('shows the sign-up limit (busy) as an alert with the exact copy, not on the field', async () => {
+    const user = userEvent.setup({ delay: null });
+    const onCreate = vi.fn();
+    const { rerender } = render(<Welcome view="new" busy={false} error={null} onCreate={onCreate} />);
+    await user.type(screen.getByLabelText(IDENTITY_TEXT.nicknameLabel), 'Alice');
+    await user.click(screen.getByRole('button', { name: IDENTITY_TEXT.submit }));
+    rerender(<Welcome view="new" busy={false} error="busy" onCreate={onCreate} />);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Too many new names were created from your network. Try again in a minute.',
+    );
+    expect(screen.getByLabelText(IDENTITY_TEXT.nicknameLabel)).not.toHaveAttribute('aria-invalid');
+  });
+
   it('works by keyboard only: Tab to the input, type, Enter', async () => {
     const user = userEvent.setup({ delay: null });
     const { onCreate } = renderNew();

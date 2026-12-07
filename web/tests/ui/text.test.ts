@@ -35,7 +35,7 @@ const REASONS: ConnectionError['reason'][] = [
   'connection-lost',
   'error',
 ];
-const ONBOARD_ERRORS: OnboardError[] = ['empty', 'invalid', 'taken', 'unavailable', 'failed'];
+const ONBOARD_ERRORS: OnboardError[] = ['empty', 'invalid', 'taken', 'unavailable', 'failed', 'busy'];
 const identityStrings = (): string[] =>
   Object.values(IDENTITY_TEXT).map((v) => (typeof v === 'function' ? v('Alice_1') : v));
 const CONDITIONS = [
@@ -122,6 +122,9 @@ describe('identity text', () => {
       "Nearby can't create names right now. Try again in a few seconds.",
     );
     expect(describeOnboardError('failed')).toBe('Something went wrong. Try again.');
+    expect(describeOnboardError('busy')).toBe(
+      'Too many new names were created from your network. Try again in a minute.',
+    );
   });
 
   it('has the exact device note, not-remembered and confirm copy', () => {
@@ -188,6 +191,12 @@ describe('area and dev-location text', () => {
     expect(AREA_TEXT.entered('Area u4pruye')).toBe('You entered Area u4pruye.');
     expect(AREA_TEXT.moved).toBe('You seem to have moved.');
     expect(AREA_TEXT.switchArea).toBe('Switch to my new area');
+  });
+
+  it('has the too-far line (ADR-026)', () => {
+    expect(AREA_TEXT.locateTooFar).toBe(
+      "Nearby can't move you to this area yet. It's too far from your last area for the time that has passed. We'll try again automatically.",
+    );
   });
 
   it('has the left-room line', () => {

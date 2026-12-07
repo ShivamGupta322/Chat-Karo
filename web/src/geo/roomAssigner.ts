@@ -4,7 +4,13 @@ import { browserOnline, type OnlineSource, type Timers } from '../api';
 import type { LocateApi } from '../api/locate';
 import { cellCentre, type Cell } from './cell';
 
-export type AssignFailure = 'unavailable' | 'offline' | 'identity-invalid' | 'bad-response';
+export type AssignFailure =
+  | 'unavailable'
+  | 'offline'
+  | 'identity-invalid'
+  | 'bad-response'
+  /** The server refused the move as too fast for the time that passed (ADR-026); retried automatically. */
+  | 'implausible-move';
 export interface AssignedRoom {
   readonly jid: string;
   /** The room's own cell (geohash), for the label. */
@@ -42,6 +48,11 @@ const defaultTimers: Timers = {
     globalThis.clearTimeout(h);
   },
 };
+
+/** Never retry a refused move sooner than this, whatever retry-after says. */
+const IMPLAUSIBLE_MIN_RETRY_MS = 5_000;
+/** When the server gives no retry-after. */
+const IMPLAUSIBLE_DEFAULT_RETRY_MS = 60_000;
 
 const NONE: RoomAssignment = { status: 'none', room: null };
 
@@ -147,6 +158,21 @@ export function createRoomAssigner(o: {
         case 'bad-response':
           fail(cell, 'bad-response');
           return;
+        case 'implausible-move': {
+          // Not an outage: the attempt counter stays, and coming back online changes nothing. The old
+          // room is left (like every failure); a new cell, retry() or the timer starts the next try.
+          const delay = Math.max(
+            IMPLAUSIBLE_MIN_RETRY_MS,
+            e.retryAfterMs ?? IMPLAUSIBLE_DEFAULT_RETRY_MS,
+          );
+          fail(cell, 'implausible-move');
+          clearTimer();
+          timer = timers.set(() => {
+            timer = null;
+            if (!disposed && mine === generation) begin(cell, null);
+          }, delay);
+          return;
+        }
         case 'unavailable': {
           if (!online.isOnline()) {
             fail(cell, 'offline');

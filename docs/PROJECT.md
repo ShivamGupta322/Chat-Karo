@@ -66,7 +66,7 @@ Claude Code.
 | Problem | Approach |
 |---|---|
 | **Location privacy** | Coordinates go only to geo_service over HTTPS; it computes the cell and discards them. Never stored, logged, or broadcast. |
-| **Location spoofing** | Can't be fully prevented. Rate-limit cell changes; reject impossible jumps (speed > ~300 km/h between updates); later, members-only rooms where geo_service grants membership. |
+| **Location spoofing** | Can't be fully prevented. Rate-limit cell changes; reject impossible jumps (speed > 360 km/h between updates, after a cell-size allowance; ADR-026); plus members-only rooms where geo_service grants membership (ADR-020). |
 | **Boundary flapping** | Hysteresis margin before switching; optional neighbour cells. |
 | **Cold start** | Seed named places, a greeter bot (XMPP component) and dev location picker for demos. |
 | **Abuse between strangers** | Pseudonymous by default, block/report, slow mode, per-user rate limits. |
@@ -82,5 +82,5 @@ Claude Code.
 
 > Built a real-time location-based chat platform using Erlang/OTP, MongooseIM (XMPP) and MongoDB, with a
 > React/TypeScript client. Users are automatically placed into geohash-based rooms for their surroundings;
-> implemented a supervised process-per-room lifecycle, geospatial indexing, ephemeral message expiry, and
+> implemented a supervised room lifecycle (idle retirement, membership expiry, rate limiting), geospatial indexing, ephemeral message expiry, and
 > privacy-preserving location handling.

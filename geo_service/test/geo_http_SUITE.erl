@@ -100,6 +100,10 @@ ready_unavailable_without_mongo(_Config) ->
 listener_supervised_and_restarts(_Config) ->
     Ids = [Id || {Id, _, _, _} <- supervisor:which_children(geo_service_sup)],
     true = lists:member(geo_mongo_sup, Ids),
+    %% Start order (which_children lists the last child first): the rate table exists before the
+    %% membership table, the reconciler and the listener (ADR-026).
+    [geo_mongo_sup, geo_rate, geo_membership, geo_reconcile, _Listener] = lists:reverse(Ids),
+    true = is_pid(whereis(geo_rate)),
     true = lists:member({ranch_embedded_sup, geo_http}, Ids) orelse lists:member(geo_http, Ids),
     %% The driver is included, never started: its processes live under geo_mongo_sup.
     false = lists:keymember(mongodb, 1, application:which_applications()),
@@ -188,6 +192,35 @@ bad_config_fails_start_without_leaking_value(_Config) ->
     {error, Reason5} = application:start(geo_service),
     true = contains(Reason5, {bad_config, room_name_secret}),
     false = contains(Reason5, Jwt),
+    set_session(),
+    %% A bad GEO_TRUSTED_PROXIES (here the sentinel, and a /0 that would trust the whole internet)
+    %% stops the application naming the key; the value is never in the reason or the logs.
+    lists:foreach(
+        fun(Bad) ->
+            application:set_env(geo_service, trusted_proxies, Bad),
+            ok = logger:add_handler(HandlerId, ?MODULE, #{config => #{test_pid => self()}}),
+            Result6 =
+                try
+                    application:start(geo_service)
+                after
+                    logger:remove_handler(HandlerId)
+                end,
+            {error, Reason6} = Result6,
+            true = contains(Reason6, {bad_config, trusted_proxies}),
+            false = contains(Reason6, Bad),
+            Events6 = collect_events([]),
+            true = lists:any(fun is_trusted_proxies_event/1, Events6),
+            lists:foreach(
+                fun(Event) ->
+                    Text = lists:flatten(io_lib:format("~0p", [Event])),
+                    nomatch = string:find(Text, Bad)
+                end,
+                Events6
+            )
+        end,
+        [?SENTINEL, "0.0.0.0/0", "10.0.0.1/33"]
+    ),
+    application:unset_env(geo_service, trusted_proxies),
     set_session().
 
 %%% logger handler -----------------------------------------------------------------------
@@ -275,6 +308,11 @@ is_bad_config_event(_) -> false.
 
 is_jwt_config_event(#{msg := {report, #{event := bad_config, key := jwt_secret}}}) -> true;
 is_jwt_config_event(_) -> false.
+
+is_trusted_proxies_event(#{msg := {report, #{event := bad_config, key := trusted_proxies}}}) ->
+    true;
+is_trusted_proxies_event(_) ->
+    false.
 
 %% True if the printed form of Sub occurs in the printed form of Term.
 contains(Term, Sub) ->

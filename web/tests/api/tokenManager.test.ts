@@ -181,6 +181,32 @@ describe('createTokenManager', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('retries a renew 429 (the per-IP limit, ADR-026) after max(retry-after, backoff) and recovers', async () => {
+    const { tm, calls } = setup();
+    tm.start(CRED);
+    calls[0]?.resolve(httpErr(429, 20_000));
+    await flush();
+    expect(tm.getStatus()).toEqual({ kind: 'retrying', nextAttemptAt: Date.now() + 20_000 });
+    await flush(19_999);
+    expect(calls).toHaveLength(1);
+    await flush(1);
+    expect(calls).toHaveLength(2);
+    calls[1]?.resolve(ok('t1'));
+    await flush();
+    expect(tm.getStatus().kind).toBe('valid');
+    expect(await tm.getToken()).toEqual({ ok: true, token: 't1' });
+  });
+
+  it('a renew 429 without retry-after waits the 5 s backoff, and is never terminal', async () => {
+    const { tm, calls } = setup();
+    tm.start(CRED);
+    calls[0]?.resolve(httpErr(429));
+    await flush();
+    expect(tm.getStatus()).toEqual({ kind: 'retrying', nextAttemptAt: Date.now() + 5_000 });
+    await flush(5_000);
+    expect(calls).toHaveLength(2);
+  });
+
   it('backs off 5, 10, 20, 30, 30 s and resets after a success', async () => {
     const { tm, calls } = setup();
     tm.start(CRED);

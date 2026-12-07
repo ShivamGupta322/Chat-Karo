@@ -25,6 +25,7 @@
     parse_admin_password/1
 ]).
 -export([reconcile/0]).
+-export([rate/0, parse_trusted_proxies/1]).
 -export_type([
     listen/0,
     mongo/0,
@@ -32,7 +33,8 @@
     mongo_key/0,
     session_cfg/0,
     session_key/0,
-    reconcile_cfg/0
+    reconcile_cfg/0,
+    rate_key/0
 ]).
 
 -type listen() :: #{ip := inet:ip4_address(), port := inet:port_number()}.
@@ -65,6 +67,15 @@
     | xmpp_room_owner
     | room_name_secret.
 -type reconcile_cfg() :: #{start_delay_ms := 0..3600000}.
+-type rate_key() ::
+    trusted_proxies
+    | rate_locate
+    | rate_session
+    | rate_renew
+    | jump_max_speed_mps
+    | jump_reset_after_ms
+    | rate_sweep_interval_ms
+    | rate_max_rows.
 -type session_cfg() :: #{
     jwt_secret := binary(),
     xmpp_domain := binary(),
@@ -366,6 +377,69 @@ reconcile() ->
         N when is_integer(N), N >= 0, N =< 3600000 -> {ok, #{start_delay_ms => N}};
         _ -> {error, {bad_config, reconcile_start_delay_ms}}
     end.
+
+%%% Rate limits (ADR-026) ----------------------------------------------------------------
+
+%% The limits live in the application environment (defaults in geo_service.app.src, repeated here
+%% for a module used without the application loaded), never in .env, except the trusted proxies
+%% (GEO_TRUSTED_PROXIES, an address list that is deployment-specific). Validation order:
+%% trusted_proxies, rate_locate, rate_session, rate_renew, jump_max_speed_mps, jump_reset_after_ms,
+%% rate_sweep_interval_ms, rate_max_rows. Errors name the key only, never the value (proxy addresses
+%% are infrastructure details).
+-spec rate() -> {ok, geo_rate:cfg()} | {error, {bad_config, rate_key()}}.
+rate() ->
+    Get = fun(Key, Default) -> application:get_env(geo_service, Key, Default) end,
+    maybe
+        {ok, Trusted} ?=
+            bad_rate(trusted_proxies, parse_trusted_proxies(Get(trusted_proxies, ""))),
+        {ok, Locate} ?= bad_rate(rate_locate, parse_bucket(Get(rate_locate, {10, 5000}))),
+        {ok, Session} ?= bad_rate(rate_session, parse_bucket(Get(rate_session, {10, 60000}))),
+        {ok, Renew} ?= bad_rate(rate_renew, parse_bucket(Get(rate_renew, {20, 6000}))),
+        {ok, Speed} ?=
+            bad_rate(jump_max_speed_mps, int_in(Get(jump_max_speed_mps, 100), 1, 100000)),
+        {ok, Reset} ?=
+            bad_rate(
+                jump_reset_after_ms, int_in(Get(jump_reset_after_ms, 3600000), 60000, 86400000)
+            ),
+        {ok, Sweep} ?=
+            bad_rate(
+                rate_sweep_interval_ms,
+                int_in(Get(rate_sweep_interval_ms, 60000), 1000, 3600000)
+            ),
+        {ok, MaxRows} ?=
+            bad_rate(rate_max_rows, int_in(Get(rate_max_rows, 100000), 1000, 10000000)),
+        {ok, #{
+            buckets => #{locate => Locate, session => Session, renew => Renew},
+            max_speed_mps => Speed,
+            reset_after_ms => Reset,
+            sweep_interval_ms => Sweep,
+            max_rows => MaxRows,
+            trusted_proxies => Trusted
+        }}
+    end.
+
+-spec bad_rate(rate_key(), {ok, T} | error) -> {ok, T} | {error, {bad_config, rate_key()}}.
+bad_rate(_Key, {ok, _} = Ok) -> Ok;
+bad_rate(Key, error) -> {error, {bad_config, Key}}.
+
+%% Comma-separated IPs/CIDRs of the reverse proxies that set X-Forwarded-For; unset or "" means
+%% X-Forwarded-For is ignored. See geo_client_ip:parse_cidrs/1 for the rules.
+-spec parse_trusted_proxies(term()) -> {ok, [geo_client_ip:cidr()]} | error.
+parse_trusted_proxies(undefined) -> {ok, []};
+parse_trusted_proxies(Value) -> geo_client_ip:parse_cidrs(Value).
+
+-spec parse_bucket(term()) -> {ok, geo_rate:bucket()} | error.
+parse_bucket({Capacity, IntervalMs}) ->
+    case {int_in(Capacity, 1, 1000000), int_in(IntervalMs, 1, 86400000)} of
+        {{ok, C}, {ok, I}} -> {ok, #{capacity => C, interval_ms => I}};
+        _ -> error
+    end;
+parse_bucket(_) ->
+    error.
+
+-spec int_in(term(), integer(), integer()) -> {ok, integer()} | error.
+int_in(N, Min, Max) when is_integer(N), N >= Min, N =< Max -> {ok, N};
+int_in(_, _, _) -> error.
 
 %% The MUC service domain: muc.<domain>, as hard-coded in mongooseim.toml.tmpl (host = "muc.@HOST@")
 %% and as the web derives it (ADR-018). Callers keep the domain within 249 bytes.

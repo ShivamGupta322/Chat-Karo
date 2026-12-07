@@ -11,6 +11,10 @@
 %% {request_error, ...} exits still propagate (400/408/413); there is no terminate/3; the reply
 %% is the last expression of the try. geo_session is called fully qualified (the CT suite
 %% fault-injects it with meck).
+%%
+%% Order (ADR-026): method 405, the client IP's bucket 429, body 415/413/400, validation. A 429 is
+%% answered without reading the body. The bucket check is total and fails open; nothing about it
+%% is logged (the client IP is never logged).
 -module(geo_http_session).
 -behaviour(cowboy_handler).
 
@@ -24,7 +28,7 @@ init(Req0, Cfg) ->
     Req =
         case cowboy_req:method(Req0) of
             <<"POST">> ->
-                post(Req0, Cfg);
+                rate_check(Req0, Cfg);
             _ ->
                 Req1 = cowboy_req:set_resp_header(<<"allow">>, <<"POST">>, Req0),
                 geo_http_reply:error_reply(
@@ -32,6 +36,14 @@ init(Req0, Cfg) ->
                 )
         end,
     {ok, Req, Cfg}.
+
+-spec rate_check(cowboy_req:req(), geo_config:session_cfg()) -> cowboy_req:req().
+rate_check(Req, Cfg) ->
+    Xff = cowboy_req:header(<<"x-forwarded-for">>, Req, undefined),
+    case geo_rate:take_ip(session, cowboy_req:peer(Req), Xff) of
+        ok -> post(Req, Cfg);
+        {limited, Seconds} -> geo_http_reply:rate_limited(Seconds, Req)
+    end.
 
 -spec post(cowboy_req:req(), geo_config:session_cfg()) -> cowboy_req:req().
 post(Req0, Cfg) ->

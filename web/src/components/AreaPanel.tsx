@@ -30,6 +30,9 @@ function describeFailure(reason: AssignFailure): { text: string; action: Action 
       return { text: AREA_TEXT.locateOffline, action: 'retry-assign' };
     case 'bad-response':
       return { text: AREA_TEXT.locateBadResponse, action: 'retry-assign' };
+    // Nothing to press: the assigner retries by itself when the server's retry-after has passed.
+    case 'implausible-move':
+      return { text: AREA_TEXT.locateTooFar, action: null };
     // The IdentityNotice banner offers Start over; a retry here could not help.
     case 'identity-invalid':
       return { text: AREA_TEXT.locateIdentityInvalid, action: null };

@@ -134,19 +134,29 @@ Carry-forward from 3g (ADR-023):
 - CLAUDE.md still mentions a `rooms.center` 2dsphere index (removed by ADR-023); the owner updates it.
 
 Carry-forward from 4a (ADR-024):
-- Do not deploy publicly between 4a and 4b: more automatic locates until `geo_rate` and the jump check land.
+- ~~Do not deploy publicly between 4a and 4b~~: closed by 4b (ADR-026).
 - No heartbeat locate: 4c's membership expiry must treat occupants as active or add a heartbeat.
 - Small item: guard `commitMove` against a non-`moved` state (needs `moved` computed before `commitMove` in `useArea`); today the
   button is only shown when `moved` is true.
 
+Carry-forward from 4b (ADR-026):
+- Sign-up orphan accounts (pre-existing, seen live under CPU load): when `register_user` hits the 5 s admin timeout, geo_service
+  answers 503 and its rollback `remove_user` can reach MongooseIM before the slow register commits. That leaves an XMPP account
+  with no profile, and nothing is logged (`log_failure/2` skips `unavailable`/`not_found`, and `geo_session:register/4` logs
+  nothing on that branch). Fix: a `session_rollback` event with `step => register` plus a reason atom; a delayed second
+  remove or an orphan-account sweep (users vs profiles); optionally a longer register timeout. Also correct the header comment
+  at `geo_session.erl:13`.
+- Small items: `geo_room_access_tests` is meck-heavy (~2 min) and can time out on a loaded machine (add `{timeout, …}` or share
+  one `meck:new(geo_rate)`); `ok = accept_move(...)` would read better than the bare call.
+
 ## Phase 4 — Room lifecycle & movement
 - Decisions (user, 2026-12-06): **P4-1-A** no per-cell geo_room processes (see item 1); **P4-2-A** slice order 4a → 4b (geo_rate +
-  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a done. Plan:
+  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a and 4b done. Plan:
   `.claude/plans/phase-4-breakdown.md`.
 - [ ] `geo_room` process per active cell with idle shutdown under `geo_room_sup` — superseded by P4-1-A: no per-cell processes;
       single supervised workers + a room-keyed lock (ADR-025 with the first server slice that needs it)
 - [x] Client hysteresis + automatic room switching + "you entered …" notice (slice 4a, ADR-024; live-verified 2026-12-06)
-- [ ] `geo_rate`: token bucket + impossible-jump rejection; `geo_rate` also limits POST /api/session and POST /api/session/renew per client IP (trusted-proxy XFF)
+- [x] `geo_rate`: token bucket + impossible-jump rejection; `geo_rate` also limits POST /api/session and POST /api/session/renew per client IP (trusted-proxy XFF) (slice 4b, ADR-025/026; live-verified 2026-12-06)
 - [ ] Ephemeral history: MAM limited to last 24 h; idle rooms TTL'd in MongoDB
 - **Demo:** walk (or drag the dev pin) across cells and watch rooms switch
 
@@ -164,7 +174,7 @@ Carry-forward from 4a (ADR-024):
 - [ ] Production hardening: random Erlang distribution cookie (`CLUSTER_COOKIE`), TLS-only XMPP behind
       the reverse proxy, real certificates instead of the image's fake ones
 - [ ] Greeter bot for cold start
-- [ ] Session rate limit + MongooseIM `auth.max_users_per_domain` backstop before going public (unlimited sign-ups until then, ADR-017)
+- [ ] MongooseIM `auth.max_users_per_domain` backstop before going public (the per-IP session rate limit landed in 4b, ADR-026)
 - **Demo:** public URL on your resume
 
 ## Stretch

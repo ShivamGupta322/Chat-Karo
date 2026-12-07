@@ -217,6 +217,11 @@ describe("identity controller", () => {
       "taken",
     ],
     [
+      "429",
+      { kind: "http", status: 429, code: "rate_limited", retryAfterMs: 60000 },
+      "busy",
+    ],
+    [
       "503",
       { kind: "http", status: 503, code: null, retryAfterMs: null },
       "unavailable",

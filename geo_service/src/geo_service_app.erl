@@ -13,6 +13,7 @@ start(_Type, _Args) ->
         {ok, Mongo} ?= geo_config:mongo(),
         {ok, Session} ?= geo_config:session(),
         {ok, Reconcile} ?= geo_config:reconcile(),
+        {ok, Rate} ?= geo_config:rate(),
         %% The redaction filter must be in place before anything that holds the password starts.
         ok = geo_log_redact:install(secrets(Mongo, Session)),
         ok ?= geo_xmpp_admin:start_http_profile(),
@@ -20,7 +21,11 @@ start(_Type, _Args) ->
         %% controller logs the exit reason after this returns, and it could carry the password.
         %% It is uninstalled in stop/1 only.
         geo_service_sup:start_link(#{
-            listen => Listen, mongo => Mongo, session => Session, reconcile => Reconcile
+            listen => Listen,
+            mongo => Mongo,
+            session => Session,
+            reconcile => Reconcile,
+            rate => Rate
         })
     else
         {error, {bad_config, Key}} = Failure ->

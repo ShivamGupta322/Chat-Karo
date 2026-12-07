@@ -14,6 +14,10 @@
 %% sets the affiliation to NONE, which makes the room kick the user (status 321). A room that is
 %% not loaded is loaded first (the same create/configure/exit sequence as the grant slow path).
 %%
+%% With `move` in the context (the locate path), assign/3 also runs the impossible-jump check
+%% (ADR-026) under the user's lock, before any admin call, and records the cell as the user's last
+%% accepted one right after the grant succeeded (never after a refusal or a failure).
+%%
 %% Nothing here logs a JID, a body or a password: a failure logs one event with atoms only.
 %% All geo_xmpp_admin and geo_session calls are fully qualified (the tests mock them).
 -module(geo_room_access).
@@ -32,7 +36,9 @@
     muc_domain := binary(),
     room_owner := binary(),
     %% erlang:monotonic_time(millisecond)
-    deadline := integer()
+    deadline := integer(),
+    %% The cell being entered; present on the locate path only.
+    move => geohash:geohash()
 }.
 -type step() :: set_member | create_room | register_owner | configure_room | set_member_again.
 -type revoke_step() :: guard | set_none | set_none_again | crash | step().
@@ -40,7 +46,8 @@
 
 %% Grant, then revoke the previous room(s); serialised per user. No lock within the deadline is
 %% `unavailable` (503), like any other timeout.
--spec assign(ctx(), RoomJid :: binary(), UserJid :: binary()) -> ok | {error, unavailable | failed}.
+-spec assign(ctx(), RoomJid :: binary(), UserJid :: binary()) ->
+    ok | {error, unavailable | failed | {implausible_move, pos_integer()}}.
 assign(#{deadline := Deadline} = Ctx, RoomJid, UserJid) ->
     case geo_membership:acquire(UserJid, Deadline) of
         ok ->
@@ -53,10 +60,26 @@ assign(#{deadline := Deadline} = Ctx, RoomJid, UserJid) ->
             {error, unavailable}
     end.
 
--spec assign_locked(ctx(), binary(), binary()) -> ok | {error, unavailable | failed}.
+-spec assign_locked(ctx(), binary(), binary()) ->
+    ok | {error, unavailable | failed | {implausible_move, pos_integer()}}.
 assign_locked(Ctx, RoomJid, UserJid) ->
+    %% The authoritative jump check: the one in the HTTP handler is lock-free and can be raced.
+    case check_move(Ctx, UserJid) of
+        ok -> granted(Ctx, RoomJid, UserJid);
+        {error, _} = Error -> Error
+    end.
+
+-spec check_move(ctx(), binary()) -> ok | {error, {implausible_move, pos_integer()}}.
+check_move(#{move := Geohash}, UserJid) ->
+    geo_rate:check_move(UserJid, Geohash);
+check_move(_Ctx, _UserJid) ->
+    ok.
+
+-spec granted(ctx(), binary(), binary()) -> ok | {error, unavailable | failed}.
+granted(Ctx, RoomJid, UserJid) ->
     case grant(Ctx, RoomJid, UserJid) of
         ok ->
+            accept_move(Ctx, UserJid),
             %% The grant succeeded: nothing in the revoke phase may turn it into an error.
             try
                 case geo_membership:settle(UserJid, RoomJid) of
@@ -74,6 +97,12 @@ assign_locked(Ctx, RoomJid, UserJid) ->
         {error, _} = Error ->
             Error
     end.
+
+-spec accept_move(ctx(), binary()) -> ok.
+accept_move(#{move := Geohash}, UserJid) ->
+    geo_rate:accept_move(UserJid, Geohash);
+accept_move(_Ctx, _UserJid) ->
+    ok.
 
 %% Best effort; whatever could not be revoked goes back on the user's pending list. A guard
 %% failure is permanent and dropped. An exception requeues the rooms not yet revoked.
