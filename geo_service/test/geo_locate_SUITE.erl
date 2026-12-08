@@ -61,6 +61,14 @@
     reconcile_list_users_fail_safe/1,
     reconcile_mim_down_at_boot/1,
     reconcile_owner_restart_sweeps/1,
+    expiry_revokes_non_occupant/1,
+    expiry_keeps_occupant/1,
+    expiry_after_occupant_leaves/1,
+    expiry_vs_live_move/1,
+    expiry_unloaded_room_forgets_without_load/1,
+    expiry_mim_down_backoff/1,
+    expiry_logs_clean/1,
+    periodic_sweep_revokes_iq_restored/1,
     locate_bucket_429/1,
     rate_charges_only_the_right_requests/1,
     jump_far_is_409_and_touches_nothing/1,
@@ -161,6 +169,8 @@ all() ->
         slow_user_does_not_block_others,
         owner_restart_forgets,
         {group, reconcile},
+        {group, expiry},
+        {group, periodic},
         {group, rate},
         {group, mongo_down},
         {group, crash_injection},
@@ -183,6 +193,8 @@ groups() ->
             reconcile_mim_down_at_boot,
             reconcile_owner_restart_sweeps
         ]},
+        {expiry, [], expiry_cases()},
+        {periodic, [], [periodic_sweep_revokes_iq_restored]},
         {crash_injection, [], [
             crash_in_cell_for,
             crash_function_clause_with_args,
@@ -241,6 +253,20 @@ init_per_group(rate, Config) ->
     ]),
     wait_ready(15000),
     Config;
+init_per_group(expiry, Config) ->
+    %% window 1.5 s, tick 0.2 s (ADR-027); sweep and start delay stay long
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config), 3600000, [
+        {membership_expiry_ms, 1500}, {membership_expiry_tick_ms, 200}
+    ]),
+    wait_ready(15000),
+    Config;
+init_per_group(periodic, Config) ->
+    %% first sweep after 100 ms, then one every 500 ms; expiry stays out of the way
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config), 100, [{reconcile_sweep_interval_ms, 500}]),
+    wait_ready(15000),
+    Config;
 init_per_group(mongo_down, Config) ->
     application:stop(geo_service),
     start_app("127.0.0.1:1", ?config(fake_port, Config)),
@@ -258,8 +284,8 @@ end_per_group(mongo_down, Config) ->
     start_app(hosts(), ?config(fake_port, Config)),
     wait_ready(15000),
     ok;
-end_per_group(reconcile, Config) ->
-    %% some cases restarted the application with a short start delay
+end_per_group(Group, Config) when Group =:= reconcile; Group =:= expiry; Group =:= periodic ->
+    %% some cases restarted the application with a short start delay or short expiry timings
     application:stop(geo_service),
     start_app(hosts(), ?config(fake_port, Config)),
     wait_ready(15000),
@@ -268,7 +294,9 @@ end_per_group(_Group, _Config) ->
     ok.
 
 init_per_testcase(Case, Config) ->
-    IsReconcile = lists:member(Case, reconcile_cases()),
+    IsReconcile = lists:member(
+        Case, reconcile_cases() ++ expiry_cases() ++ [periodic_sweep_revokes_iq_restored]
+    ),
     ok = ensure_reconciler(IsReconcile),
     %% every rate case starts with empty buckets and no last cell
     case lists:member(Case, rate_cases()) of
@@ -1010,12 +1038,15 @@ logs_contain_no_coordinates(_Config) ->
     Names = [Name || #{msg := {report, #{event := Name}}} <- Events, is_locate(Name)],
     true = lists:member(locate_crashed, Names),
     [locate_crashed] = lists:usort(Names),
-    %% No revoke or tracking failure was logged by any case (they are all silent or recovered).
+    %% No revoke or tracking failure was logged by any case (they are all silent or recovered);
+    %% membership_expiry_done is the expiry group's own summary (ADR-027).
     [] = [
         Name
      || #{msg := {report, #{event := Name}}} <- Events,
         is_atom(Name),
-        Name =:= room_revoke_failed orelse lists:prefix("membership_", atom_to_list(Name))
+        Name =:= room_revoke_failed orelse
+            (lists:prefix("membership_", atom_to_list(Name)) andalso
+                Name =/= membership_expiry_done)
     ],
     %% Neither a room JID nor a pseudonymous subject is ever logged.
     lists:foreach(
@@ -1053,7 +1084,7 @@ reconcile_revokes_absent_after_restart(Config) ->
     RoomA = room_of(Body),
     [RoomA] = geo_fake_mim:affs(UserJid),
     restart_app(Config, 3600000),
-    none = geo_membership:current(UserJid),
+    ok = wait_until(fun() -> geo_membership:current(UserJid) =:= none end, 3000),
     ok = geo_fake_mim:reset_calls(),
     {ok, #{revoked := Revoked, adopted := 0}} = geo_reconcile:sweep_now(),
     true = Revoked >= 1,
@@ -1249,6 +1280,208 @@ reconcile_owner_restart_sweeps(Config) ->
     ok = wait_until(fun() -> length(reconcile_events(Config, reconcile_done)) =:= 2 end, 3000),
     reconcile_logs_clean(Config).
 
+%%% Membership expiry and the periodic sweep (ADR-027) ------------------------------------
+%% The expiry group runs with a 1.5 s window and a 0.2 s tick. A user who located and never
+%% joined is a non-occupant; the fake's occupant rows stand for a joined session.
+
+%% AC2: a tracked non-occupant is revoked and its row deleted within window + tick.
+expiry_revokes_non_occupant(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    {ok, RoomA} = geo_membership:current(UserJid),
+    ok = geo_fake_mim:reset_calls(),
+    ok = wait_until(fun() -> geo_fake_mim:affs(UserJid) =:= [] end, 6000),
+    ok = wait_until(fun() -> geo_membership:current(UserJid) =:= none end, 3000),
+    [#{vars := #{<<"room">> := RoomA, <<"user">> := UserJid}}] =
+        [Call || #{op := set_none} = Call <- geo_fake_mim:calls()],
+    ok = wait_until(fun() -> expiry_done(Config, expired) >= 1 end, 3000),
+    expiry_logs_clean_check(Config).
+
+%% AC3: an occupant is never revoked; its activity time moves forward; no set_none at all.
+expiry_keeps_occupant(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    ok = geo_fake_mim:set_occupant(RoomA, <<UserJid/binary, "/web">>),
+    {ok, #{active_ms := First}} = geo_membership:entry(UserJid),
+    ok = geo_fake_mim:reset_calls(),
+    %% three windows
+    timer:sleep(4500),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    {ok, #{current := RoomA, active_ms := Last}} = geo_membership:entry(UserJid),
+    true = Last >= First + 1500,
+    [] = [Call || #{op := set_none} = Call <- geo_fake_mim:calls()],
+    [_] = geo_fake_mim:occupants(RoomA),
+    ok = wait_until(fun() -> expiry_done(Config, kept) >= 1 end, 3000),
+    expiry_logs_clean_check(Config).
+
+%% The occupant leaves cleanly (or its ghost is reaped): the next expiry check removes the
+%% membership.
+expiry_after_occupant_leaves(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    Full = <<UserJid/binary, "/web">>,
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    ok = geo_fake_mim:set_occupant(RoomA, Full),
+    timer:sleep(2500),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    ok = geo_fake_mim:del_occupant(RoomA, Full),
+    ok = wait_until(fun() -> geo_fake_mim:affs(UserJid) =:= [] end, 6000),
+    ok = wait_until(fun() -> geo_membership:current(UserJid) =:= none end, 3000),
+    expiry_logs_clean_check(Config).
+
+%% AC5: a locate never loses to an expiry unit. The user moves to C just before A's window ends;
+%% A is revoked by the move (not by expiry), C is kept because the user is in it.
+expiry_vs_live_move(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, BodyA} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(BodyA),
+    timer:sleep(1600),
+    {200, _, BodyC} = locate_as(Sub, ?BODY_C),
+    RoomC = room_of(BodyC),
+    ok = geo_fake_mim:set_occupant(RoomC, <<UserJid/binary, "/web">>),
+    [RoomC] = geo_fake_mim:affs(UserJid),
+    true = RoomA =/= RoomC,
+    timer:sleep(3500),
+    [RoomC] = geo_fake_mim:affs(UserJid),
+    {ok, RoomC} = geo_membership:current(UserJid),
+    expiry_logs_clean_check(Config).
+
+%% AC4: a row whose room is unloaded is forgotten with no create, configure or exit call. The
+%% membership itself stays in the database (inert) until the room loads again.
+expiry_unloaded_room_forgets_without_load(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    ok = geo_fake_mim:reset(),
+    ok = wait_until(fun() -> geo_membership:current(UserJid) =:= none end, 6000),
+    Loading = [Op || Op <- ops(), lists:member(Op, [create, configure, exit, register])],
+    [] = Loading,
+    [] = [Call || #{op := set_none} = Call <- geo_fake_mim:calls()],
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    expiry_logs_clean_check(Config).
+
+%% AC6: MongooseIM down at the check: the row is kept, one reconcile_deferred per streak; the
+%% membership expires after recovery.
+expiry_mim_down_backoff(Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    ok = geo_fake_mim:set_mode(http503),
+    ok = wait_until(fun() -> reconcile_events(Config, reconcile_deferred) =/= [] end, 5000),
+    {ok, RoomA} = geo_membership:current(UserJid),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    timer:sleep(500),
+    [#{retry_in_ms := 5000}] = reconcile_events(Config, reconcile_deferred),
+    ok = geo_fake_mim:set_mode(ok),
+    ok = wait_until(fun() -> geo_fake_mim:affs(UserJid) =:= [] end, 12000),
+    ok = wait_until(fun() -> geo_membership:current(UserJid) =:= none end, 3000),
+    [#{retry_in_ms := 5000}] = reconcile_events(Config, reconcile_deferred),
+    expiry_logs_clean_check(Config).
+
+%% AC9: no event, status or crash report holds a JID, a room or a cell; new events are atoms
+%% and integers.
+expiry_logs_clean(Config) ->
+    Sub = new_sub(),
+    Other = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    {200, _, _} = locate_as(Other, ?BODY_A),
+    ok = geo_fake_mim:set_occupant(RoomA, <<UserJid/binary, "/web">>),
+    ok = wait_until(
+        fun() -> expiry_done(Config, kept) >= 1 andalso expiry_done(Config, expired) >= 1 end, 8000
+    ),
+    Own = [
+        R
+     || #{msg := {report, #{event := membership_expiry_done} = R}} <- events_since(Config)
+    ],
+    true = Own =/= [],
+    lists:foreach(
+        fun(R) ->
+            [busy, event, expired, failed, fresh, gone, kept, skipped] = lists:sort(maps:keys(R))
+        end,
+        Own
+    ),
+    lists:foreach(
+        fun(R) ->
+            maps:foreach(fun(_, V) -> true = is_atom(V) orelse is_integer(V) end, R)
+        end,
+        Own
+    ),
+    Status = printed([sys:get_status(geo_reconcile), sys:get_status(geo_membership)]),
+    nomatch = re_find(Status, "r_[a-z2-7]{26}|u[0-9a-f]{32}|chaterl\\.localhost"),
+    expiry_logs_clean_check(Config).
+
+%% Counts of one outcome in the membership_expiry_done events since the case began.
+expiry_done(Config, Key) ->
+    lists:sum([
+        maps:get(Key, R)
+     || #{msg := {report, #{event := membership_expiry_done} = R}} <- events_since(Config)
+    ]).
+
+expiry_logs_clean_check(Config) ->
+    Events = events_since(Config),
+    lists:foreach(
+        fun(T) ->
+            nomatch = re_find(T, "r_[a-z2-7]{26}|u4pru|g7_"),
+            nomatch = re_find(T, "REDACTED:room"),
+            nomatch = re_find(T, "u[0-9a-f]{32}")
+        end,
+        texts(Events)
+    ),
+    Own = [
+        R
+     || #{msg := {report, #{event := N} = R}} <- Events,
+        is_atom(N),
+        lists:prefix("reconcile_", atom_to_list(N)) orelse
+            lists:prefix("membership_", atom_to_list(N))
+    ],
+    lists:foreach(
+        fun(R) ->
+            maps:foreach(fun(_, V) -> true = is_atom(V) orelse is_integer(V) end, R),
+            nomatch = re_find(
+                printed(R), "r_[a-z2-7]{26}|u4pru|g7_|muc\\.|chaterl\\.localhost|nearby-rooms"
+            )
+        end,
+        Own
+    ),
+    [] = [
+        N
+     || #{msg := {report, #{event := N}}} <- Events,
+        is_atom(N),
+        N =:= room_revoke_failed orelse N =:= membership_tracking_failed orelse
+            N =:= membership_table_full
+    ],
+    ok.
+
+%% AC7: the periodic sweep (every 500 ms here) revokes an untracked non-occupant member of a room
+%% that geo_service did not load (a MongooseIM IQ restore), with no sweep_now and no restart.
+periodic_sweep_revokes_iq_restored(Config) ->
+    ok = wait_until(fun() -> reconcile_events(Config, reconcile_done) =/= [] end, 5000),
+    W = user_jid(new_sub()),
+    ok = geo_fake_mim:load_room(?ROOM_A),
+    ok = geo_fake_mim:put_aff(?ROOM_A, W),
+    none = geo_membership:current(W),
+    ok = wait_until(fun() -> geo_fake_mim:affs(W) =:= [] end, 3000),
+    ok = wait_until(
+        fun() ->
+            [R || #{revoked := N} = R <- reconcile_events(Config, reconcile_done), N >= 1] =/= []
+        end,
+        3000
+    ),
+    %% and the sweeps keep coming on their own
+    ok = wait_until(fun() -> length(reconcile_events(Config, reconcile_done)) >= 3 end, 3000),
+    reconcile_logs_clean(Config).
+
 reconcile_events(Config, Name) ->
     [R || #{msg := {report, #{event := N} = R}} <- events_since(Config), N =:= Name].
 
@@ -1324,6 +1557,17 @@ reset_rate() ->
     ok = supervisor:terminate_child(geo_service_sup, geo_rate),
     {ok, _} = supervisor:restart_child(geo_service_sup, geo_rate),
     ok.
+
+expiry_cases() ->
+    [
+        expiry_revokes_non_occupant,
+        expiry_keeps_occupant,
+        expiry_after_occupant_leaves,
+        expiry_vs_live_move,
+        expiry_unloaded_room_forgets_without_load,
+        expiry_mim_down_backoff,
+        expiry_logs_clean
+    ].
 
 reconcile_cases() ->
     [
@@ -1658,6 +1902,10 @@ start_app(Hosts, FakePort, ReconcileDelay, Extra) ->
         {mim_admin_user, ?ADMIN_USER},
         {mim_admin_password, ?ADMIN_PASSWORD},
         {reconcile_start_delay_ms, ReconcileDelay},
+        %% No expiry tick, no periodic sweep: the existing cases keep their exact call sequences.
+        {membership_expiry_ms, 604800000},
+        {membership_expiry_tick_ms, 3600000},
+        {reconcile_sweep_interval_ms, 86400000},
         {rate_locate, {1000000, 1}},
         {rate_session, {1000000, 1}},
         {rate_renew, {1000000, 1}},

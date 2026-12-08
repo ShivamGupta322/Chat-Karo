@@ -51,3 +51,36 @@ room_name_key_only_reaches_the_locate_handler_test() ->
 %% {Handler, Opts} for every route of the compiled dispatch.
 handlers(Dispatch) ->
     [{H, O} || {_Host, _, Routes} <- Dispatch, {_Path, _, H, O} <- Routes].
+
+%% The supervisor hands all five reconcile settings to geo_reconcile.
+supervisor_passes_the_reconcile_keys_test() ->
+    Reconcile = #{
+        start_delay_ms => 11,
+        sweep_interval_ms => 22,
+        expiry_ms => 33,
+        expiry_tick_ms => 44,
+        max_rows => 55
+    },
+    {ok, {_Flags, Children}} = geo_service_sup:init(#{
+        listen => #{ip => {127, 0, 0, 1}, port => 0},
+        mongo => #{},
+        session => session_cfg(),
+        reconcile => Reconcile,
+        rate => #{}
+    }),
+    [#{start := {geo_reconcile, start_link, [Cfg]}}] =
+        [C || #{id := geo_reconcile} = C <- Children],
+    ?assertEqual(
+        Reconcile,
+        maps:with(
+            [start_delay_ms, sweep_interval_ms, expiry_ms, expiry_tick_ms, max_rows], Cfg
+        )
+    ),
+    ?assertMatch(
+        #{
+            xmpp_domain := <<"chaterl.localhost">>,
+            muc_domain := <<"muc.chaterl.localhost">>,
+            room_owner := <<"nearby-rooms">>
+        },
+        Cfg
+    ).

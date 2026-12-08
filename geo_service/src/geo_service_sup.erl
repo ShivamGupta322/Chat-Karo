@@ -51,9 +51,10 @@ init(#{
             shutdown => 5000,
             type => worker
         },
-        %% Membership reconciliation (ADR-022): sweeps on start, on load and after a
-        %% geo_membership restart. After geo_membership (it requests a sweep from its init/1 and
-        %% it is the table the reconciler reads), before geo_http. Never blocks startup.
+        %% Membership reconciliation (ADR-022) and lifecycle (ADR-027): sweeps on start, on load,
+        %% after a geo_membership restart and periodically; the membership expiry tick. After
+        %% geo_membership (it requests a sweep from its init/1 and it is the table the reconciler
+        %% reads), before geo_http. Never blocks startup.
         #{
             id => geo_reconcile,
             start => {geo_reconcile, start_link, [reconcile_cfg(Session, Reconcile)]},
@@ -68,12 +69,22 @@ init(#{
 -spec reconcile_cfg(geo_config:session_cfg(), geo_config:reconcile_cfg()) -> geo_reconcile:cfg().
 reconcile_cfg(
     #{admin := Admin, xmpp_domain := Domain, muc_domain := MucDomain, room_owner := Owner},
-    #{start_delay_ms := Delay}
+    #{
+        start_delay_ms := Delay,
+        sweep_interval_ms := Sweep,
+        expiry_ms := Expiry,
+        expiry_tick_ms := Tick,
+        max_rows := MaxRows
+    }
 ) ->
     #{
         admin => Admin,
         xmpp_domain => Domain,
         muc_domain => MucDomain,
         room_owner => Owner,
-        start_delay_ms => Delay
+        start_delay_ms => Delay,
+        sweep_interval_ms => Sweep,
+        expiry_ms => Expiry,
+        expiry_tick_ms => Tick,
+        max_rows => MaxRows
     }.

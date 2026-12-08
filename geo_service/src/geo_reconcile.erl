@@ -3,15 +3,27 @@
 %% they are not tracked in, except users who are in that room right now (they are adopted as
 %% "current" there, so their next move revokes it through the normal ADR-021 path).
 %%
-%% One supervised gen_server with one FIFO, deduplicated queue of room JIDs. Producers:
+%% One supervised gen_server with one FIFO, deduplicated queue of units (ADR-027):
+%%   {room, RoomJid}                      reconcile the members of one room (above);
+%%   {expire, User, Room, Cutoff}         expiry check of one tracked membership.
+%% Producers:
 %%   - a sweep: listRooms (loaded rooms only, as the room owner) -> every cell room is enqueued;
+%%     after a sweep finishes the next one is armed `sweep_interval_ms` later (periodic sweep:
+%%     rooms loaded behind geo_service's back, e.g. by a MongooseIM IQ restore, are cleaned);
 %%   - room_loaded/1, cast by geo_room_access:load_room/3 every time geo_service loads a room;
-%%   - request_sweep/0, cast by geo_membership:init/1 (its table is empty again).
+%%   - request_sweep/0, cast by geo_membership:init/1 (its table is empty again);
+%%   - the expiry tick (every `expiry_tick_ms`): tracked memberships idle for `expiry_ms`, or
+%%     with pending revokes, are queued (at most 512 per tick); when geo_membership holds more
+%%     than `max_rows` rows the oldest excess is queued as forced units (window skipped).
 %% The queue is drained one admin call ("unit") per `work` message with a short pause, so at most
 %% one admin call is in flight and the process never blocks startup or readiness (init/1 only arms
-%% a timer). Per member, under that user's lock (geo_membership), decide/3 applies the rule:
+%% timers). Per member, under that user's lock (geo_membership), decide/3 applies the rule:
 %%   tracked here -> keep; tracked elsewhere -> revoke here; untracked + in the room -> adopt;
 %%   untracked + not in the room -> revoke; untracked + occupancy unknown -> skip (fail safe).
+%% An expire unit (under the user's lock): no row or the user moved -> gone; pending revokes are
+%% retried; still inside the window -> fresh; else the occupancy read decides: occupant -> the
+%% activity time is refreshed (kept); not an occupant -> revoke, forget (expired); room not loaded
+%% -> forget without loading it (expired); any other read error -> skipped (never revoke blind).
 %% A unit holds a user's lock for at most 4 s, so a live /api/locate (8 s) always gets it.
 %% MongooseIM unreachable: the room (or the sweep) is retried with exponential backoff, one
 %% warning per streak.
@@ -25,10 +37,10 @@
 -behaviour(gen_server).
 
 -export([start_link/1]).
--export([request_sweep/0, room_loaded/1, sweep_now/0]).
--export([decide/3, backoff_ms/1]).
+-export([request_sweep/0, room_loaded/1, sweep_now/0, expire_now/1]).
+-export([decide/3, backoff_ms/1, expire_precheck/3, expire_verdict/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
--export_type([cfg/0, counts/0]).
+-export_type([cfg/0, counts/0, expiry_counts/0, unit/0]).
 
 -define(UNIT_DEADLINE_MS, 4000).
 -define(PAUSE_MS, 20).
@@ -38,14 +50,36 @@
 -define(MAX_CALL_MS, 5000).
 -define(MIN_CALL_MS, 250).
 -define(SWEEP_NOW_TIMEOUT, 120000).
+-define(MAX_EXPIRY_PER_TICK, 512).
 
 -type cfg() :: #{
     admin := geo_xmpp_admin:admin(),
     xmpp_domain := binary(),
     muc_domain := binary(),
     room_owner := binary(),
-    start_delay_ms := non_neg_integer()
+    start_delay_ms := non_neg_integer(),
+    sweep_interval_ms := pos_integer(),
+    expiry_ms := pos_integer(),
+    expiry_tick_ms := pos_integer(),
+    max_rows := pos_integer()
 }.
+-type expiry_counts() :: #{
+    expired := non_neg_integer(),
+    kept := non_neg_integer(),
+    fresh := non_neg_integer(),
+    gone := non_neg_integer(),
+    failed := non_neg_integer(),
+    busy := non_neg_integer(),
+    skipped := non_neg_integer()
+}.
+-type unit() ::
+    {room, binary()}
+    | {expire, User :: binary(), Room :: binary(), Cutoff :: integer() | force}.
+-type unit_key() :: {room, binary()} | {expire, binary(), binary()}.
+-type expiry_outcome() :: expired | kept | fresh | gone | failed | busy | skipped.
+-type precheck() :: gone | fresh | check.
+-type verdict() :: keep | revoke | forget | skip.
+-type timer_kind() :: list | work | tick.
 -type counts() :: #{
     rooms := non_neg_integer(),
     members := non_neg_integer(),
@@ -60,18 +94,23 @@
 -type action() :: keep | adopt | revoke | skip.
 -type state() :: #{
     cfg := cfg(),
-    queue := queue:queue(binary()),
-    queued := #{binary() => true},
+    queue := queue:queue(unit()),
+    queued := #{unit_key() => true},
     qlen := non_neg_integer(),
     current := none | {Room :: binary(), Members :: [binary()]},
     attempt := non_neg_integer(),
     sweeping := boolean(),
     counts := counts(),
+    ecounts := expiry_counts(),
     list_t := undefined | reference(),
     work_t := undefined | reference(),
+    tick_t := undefined | reference(),
+    %% The tag carried by the one valid armed message of each kind; others are stale.
+    tags := #{timer_kind() => reference()},
     deferred := boolean(),
     full_logged := boolean(),
-    waiters := [gen_server:from()]
+    waiters := [gen_server:from()],
+    ewaiters := [gen_server:from()]
 }.
 
 %%% API ------------------------------------------------------------------------------------
@@ -101,6 +140,17 @@ sweep_now() ->
         exit:_ -> {error, busy}
     end.
 
+%% Ops/test hook: queue the expiry checks of every tracked row idle for WindowMs or longer (0:
+%% every row), drain the whole queue, answer with the expiry counts of that drain (counts only).
+-spec expire_now(WindowMs :: non_neg_integer()) -> {ok, expiry_counts()} | {error, busy}.
+expire_now(WindowMs) when is_integer(WindowMs), WindowMs >= 0 ->
+    try gen_server:call(?MODULE, {expire_now, WindowMs}, ?SWEEP_NOW_TIMEOUT) of
+        {ok, Counts} when is_map(Counts) -> {ok, Counts};
+        _ -> {error, busy}
+    catch
+        exit:_ -> {error, busy}
+    end.
+
 %%% Pure rules -----------------------------------------------------------------------------
 
 %% What to do with a MEMBER of Room, given where geo_membership tracks them and whether they are
@@ -113,6 +163,29 @@ decide(none, _Room, true) -> adopt;
 decide(none, _Room, false) -> revoke;
 decide(none, _Room, unknown) -> skip.
 
+%% What an expire unit does first, from the row as read under the lock. A row that is gone or
+%% whose current room differs from the unit's room is `gone` (the user moved or was forgotten);
+%% a row active since the cutoff is `fresh`; force skips the window.
+-spec expire_precheck({ok, geo_membership:entry()} | none, Room :: binary(), integer() | force) ->
+    precheck().
+expire_precheck(none, _Room, _Cutoff) ->
+    gone;
+expire_precheck({ok, #{current := Current}}, Room, _Cutoff) when Current =/= Room ->
+    gone;
+expire_precheck({ok, #{active_ms := Active}}, _Room, Cutoff) when
+    is_integer(Cutoff), Active >= Cutoff
+->
+    fresh;
+expire_precheck({ok, _Entry}, _Room, _Cutoff) ->
+    check.
+
+%% What to do after the occupancy read of the user's current room.
+-spec expire_verdict(boolean() | room_not_found | unknown) -> verdict().
+expire_verdict(true) -> keep;
+expire_verdict(false) -> revoke;
+expire_verdict(room_not_found) -> forget;
+expire_verdict(unknown) -> skip.
+
 %% 5000, 10000, 20000, ... capped at 300000.
 -spec backoff_ms(Attempt :: pos_integer()) -> pos_integer().
 backoff_ms(Attempt) when Attempt >= 1 ->
@@ -122,7 +195,7 @@ backoff_ms(Attempt) when Attempt >= 1 ->
 
 %% Only arms a timer: startup and readiness never wait for MongooseIM.
 -spec init(cfg()) -> {ok, state()}.
-init(#{start_delay_ms := Delay} = Cfg) ->
+init(#{start_delay_ms := Delay, expiry_tick_ms := Tick} = Cfg) ->
     State = #{
         cfg => Cfg,
         queue => queue:new(),
@@ -132,13 +205,17 @@ init(#{start_delay_ms := Delay} = Cfg) ->
         attempt => 0,
         sweeping => false,
         counts => zero_counts(),
+        ecounts => zero_ecounts(),
         list_t => undefined,
         work_t => undefined,
+        tick_t => undefined,
+        tags => #{},
         deferred => false,
         full_logged => false,
-        waiters => []
+        waiters => [],
+        ewaiters => []
     },
-    {ok, arm_list(Delay, State)}.
+    {ok, arm_tick(Tick, arm_list(Delay, State))}.
 
 -spec handle_call(term(), gen_server:from(), state()) ->
     {noreply, state()} | {reply, term(), state()}.
@@ -146,26 +223,45 @@ handle_call(sweep_now, From, #{waiters := Waiters} = State) ->
     guarded(fun() ->
         {noreply, arm_list(0, State#{waiters := [From | Waiters]})}
     end);
+handle_call({expire_now, Window}, From, #{ewaiters := Waiters} = State) ->
+    guarded(fun() ->
+        Cutoff = erlang:monotonic_time(millisecond) - Window,
+        Rows = geo_membership:expiry_candidates(Cutoff, ?MAX_EXPIRY_PER_TICK),
+        Units = [{expire, U, R, Cutoff} || {U, R} <- Rows],
+        Queued = enqueue_all(Units, State#{ewaiters := [From | Waiters]}),
+        {noreply, ensure_work(0, Queued)}
+    end);
 handle_call(_Request, _From, State) ->
     {reply, {error, unavailable}, State}.
 
 -spec handle_cast(term(), state()) -> {noreply, state()}.
 handle_cast(request_sweep, #{cfg := #{start_delay_ms := Delay}} = State) ->
-    guarded(fun() -> {noreply, arm_list_if_idle(Delay, State)} end);
+    guarded(fun() -> {noreply, arm_list_soon(Delay, State)} end);
 handle_cast({room_loaded, Room}, State) ->
     guarded(fun() ->
-        {noreply, ensure_work(0, enqueue(Room, State))}
+        {noreply, ensure_work(0, enqueue_all([{room, Room}], State))}
     end);
 handle_cast(_Msg, State) ->
     {noreply, State}.
 
 -spec handle_info(term(), state()) -> {noreply, state()}.
-handle_info({timer, list}, State) ->
-    guarded(fun() -> {noreply, do_list(State#{list_t := undefined})} end);
-handle_info({timer, work}, State) ->
-    guarded(fun() -> {noreply, do_work(State#{work_t := undefined})} end);
+handle_info({timer, Kind, Ref}, #{tags := Tags} = State) when is_reference(Ref) ->
+    guarded(fun() ->
+        case Tags of
+            #{Kind := Ref} ->
+                {noreply, fired(Kind, State#{tags := maps:remove(Kind, Tags)})};
+            _ ->
+                %% A stale message of a timer that was re-armed or cancelled.
+                {noreply, State}
+        end
+    end);
 handle_info(_Info, State) ->
     {noreply, State}.
+
+-spec fired(timer_kind(), state()) -> state().
+fired(list, State) -> do_list(State#{list_t := undefined});
+fired(work, State) -> do_work(State#{work_t := undefined});
+fired(tick, State) -> do_tick(State#{tick_t := undefined}).
 
 %% Counts only: the real state holds room and user JIDs, the last message and the exit reason
 %% can too; all would otherwise be printed in a crash report.
@@ -222,7 +318,9 @@ listed(Rooms, #{cfg := #{muc_domain := MucDomain}, sweeping := Sweeping} = State
         end,
     #{counts := Counts1} = Fresh,
     Counts2 = Counts1#{rooms := maps:get(rooms, Counts1) + length(Cells)},
-    Enqueued = enqueue_all(Cells, Fresh#{counts := Counts2, attempt := 0, deferred := false}),
+    Enqueued = enqueue_all([{room, R} || R <- Cells], Fresh#{
+        counts := Counts2, attempt := 0, deferred := false
+    }),
     ensure_work(0, Enqueued).
 
 %% Back off and retry the listing; whoever waits in sweep_now gets `unavailable`.
@@ -260,7 +358,7 @@ do_work(#{current := {Room, [User | Rest]}, cfg := Cfg} = State) ->
                 end,
             ensure_work(?PAUSE_MS, count(Outcome, succeeded(Next)));
         retry ->
-            retry_room(Room, State)
+            retry_unit({room, Room}, State)
     end;
 do_work(#{current := {_Room, []}} = State) ->
     do_work(State#{current := none});
@@ -268,12 +366,21 @@ do_work(#{current := none, queue := Queue} = State) ->
     case queue:out(Queue) of
         {empty, _} ->
             finish(State);
-        {{value, Room}, Rest} ->
+        {{value, Unit}, Rest} ->
             #{queued := Queued, qlen := Len} = State,
             Popped = State#{
-                queue := Rest, queued := maps:remove(Room, Queued), qlen := Len - 1
+                queue := Rest, queued := maps:remove(unit_key(Unit), Queued), qlen := Len - 1
             },
-            start_room(Room, Popped)
+            start_unit(Unit, Popped)
+    end.
+
+-spec start_unit(unit(), state()) -> state().
+start_unit({room, Room}, State) ->
+    start_room(Room, State);
+start_unit({expire, User, Room, Cutoff} = Unit, #{cfg := Cfg} = State) ->
+    case expire_unit(Cfg, User, Room, Cutoff) of
+        {done, Outcome} -> ensure_work(?PAUSE_MS, ebump(Outcome, succeeded(State)));
+        retry -> retry_unit(Unit, State)
     end.
 
 -spec start_room(binary(), state()) -> state().
@@ -284,7 +391,7 @@ start_room(Room, #{cfg := #{admin := Admin, muc_domain := MucDomain}} = State) -
         true ->
             case with_timeout(deadline(?MAX_CALL_MS)) of
                 {error, unavailable} ->
-                    retry_room(Room, State);
+                    retry_unit({room, Room}, State);
                 {ok, Timeout} ->
                     list_members_result(
                         geo_xmpp_admin:list_members(Admin, Room, Timeout), Room, State
@@ -302,17 +409,17 @@ list_members_result({error, room_not_found}, _Room, State) ->
     %% Not loaded (any more): its memberships are inert and handled when it is loaded.
     ensure_work(?PAUSE_MS, succeeded(State));
 list_members_result({error, unavailable}, Room, State) ->
-    retry_room(Room, State);
+    retry_unit({room, Room}, State);
 list_members_result({error, Reason}, _Room, State) ->
     logger:warning(#{event => reconcile_failed, step => list_members, reason => Reason}),
     ensure_work(?PAUSE_MS, bump(failed, succeeded(State))).
 
-%% The room goes back to the front of the queue; retry after the backoff.
--spec retry_room(binary(), state()) -> state().
-retry_room(Room, #{attempt := Attempt} = State) ->
+%% The unit goes back to the front of the queue; retry after the backoff.
+-spec retry_unit(unit(), state()) -> state().
+retry_unit(Unit, #{attempt := Attempt} = State) ->
     Next = Attempt + 1,
     Delay = backoff_ms(Next),
-    Requeued = enqueue_front(Room, State#{current := none}),
+    Requeued = enqueue_front(Unit, State#{current := none}),
     Deferred = defer(Delay, Requeued),
     arm_work(Delay, Deferred#{attempt := Next}).
 
@@ -320,14 +427,175 @@ retry_room(Room, #{attempt := Attempt} = State) ->
 succeeded(State) ->
     State#{attempt := 0, deferred := false}.
 
-%% The queue is empty: a sweep ends with one summary line; on-load reconciles log nothing.
+%% The queue is empty: a sweep ends with one summary line (on-load reconciles log nothing) and
+%% arms the next periodic sweep; expiry checks end with one summary line if any did something.
 -spec finish(state()) -> state().
-finish(#{sweeping := false} = State) ->
+finish(State) ->
+    finish_expiry(finish_sweep(State)).
+
+-spec finish_sweep(state()) -> state().
+finish_sweep(#{sweeping := false} = State) ->
     State#{full_logged := false};
-finish(#{counts := Counts, waiters := Waiters} = State) ->
+finish_sweep(
+    #{counts := Counts, waiters := Waiters, cfg := #{sweep_interval_ms := Interval}} = State
+) ->
     logger:notice(Counts#{event => reconcile_done}),
     _ = [gen_server:reply(From, {ok, Counts}) || From <- Waiters],
-    State#{sweeping := false, waiters := [], counts := zero_counts(), full_logged := false}.
+    Done = State#{sweeping := false, waiters := [], counts := zero_counts(), full_logged := false},
+    arm_list_if_idle(Interval, Done).
+
+-spec finish_expiry(state()) -> state().
+finish_expiry(#{ecounts := Counts, ewaiters := Waiters} = State) ->
+    #{expired := E, kept := K, failed := F, busy := B, skipped := S} = Counts,
+    case E + K + F + B + S > 0 of
+        true -> logger:notice(Counts#{event => membership_expiry_done});
+        false -> ok
+    end,
+    _ = [gen_server:reply(From, {ok, Counts}) || From <- Waiters],
+    State#{ecounts := zero_ecounts(), ewaiters := []}.
+
+%%% Expiry tick ----------------------------------------------------------------------------
+
+%% Queue the expiry checks of this tick (at most ?MAX_EXPIRY_PER_TICK units) and re-arm. Rows
+%% over the cap come first, as forced units; then rows idle for the whole window or with
+%% pending revokes.
+-spec do_tick(state()) -> state().
+do_tick(#{cfg := #{expiry_ms := Window, expiry_tick_ms := Tick, max_rows := MaxRows}} = State) ->
+    Cutoff = erlang:monotonic_time(millisecond) - Window,
+    Size = geo_membership:size(),
+    Forced =
+        case Size > MaxRows of
+            true ->
+                logger:warning(#{event => membership_table_full, rows => Size, max_rows => MaxRows}),
+                geo_membership:oldest(min(Size - MaxRows, ?MAX_EXPIRY_PER_TICK));
+            false ->
+                []
+        end,
+    Room = ?MAX_EXPIRY_PER_TICK - length(Forced),
+    Stale =
+        case Room > 0 of
+            true -> geo_membership:expiry_candidates(Cutoff, Room);
+            false -> []
+        end,
+    Units =
+        [{expire, U, R, force} || {U, R} <- Forced] ++
+            [{expire, U, R, Cutoff} || {U, R} <- Stale],
+    ensure_work(0, arm_tick(Tick, enqueue_all(Units, State))).
+
+%%% One tracked membership -----------------------------------------------------------------
+
+%% Under the user's lock, released on every path.
+-spec expire_unit(cfg(), binary(), binary(), integer() | force) ->
+    {done, expiry_outcome()} | retry.
+expire_unit(Cfg, User, Room, Cutoff) ->
+    Deadline = erlang:monotonic_time(millisecond) + ?UNIT_DEADLINE_MS,
+    case geo_membership:acquire(User, Deadline) of
+        {error, busy} ->
+            {done, busy};
+        ok ->
+            try
+                expire_locked(Cfg, User, Room, Cutoff, Deadline)
+            catch
+                Class:_Reason ->
+                    %% Class only: the reason can embed a JID.
+                    logger:warning(#{event => reconcile_failed, step => expire, reason => Class}),
+                    {done, failed}
+            after
+                geo_membership:release(User)
+            end
+    end.
+
+-spec expire_locked(cfg(), binary(), binary(), integer() | force, integer()) ->
+    {done, expiry_outcome()} | retry.
+expire_locked(Cfg, User, Room, Cutoff, Deadline) ->
+    case with_timeout(Deadline) of
+        %% The lock was granted late: no time for an admin call, not a MongooseIM failure.
+        {error, unavailable} ->
+            {done, busy};
+        {ok, _} ->
+            Entry = geo_membership:entry(User),
+            case expire_precheck(Entry, Room, Cutoff) of
+                gone ->
+                    {done, gone};
+                Check ->
+                    {ok, #{pending := Pending}} = Entry,
+                    case retry_pending(Cfg, User, Pending, Deadline) of
+                        unavailable -> retry;
+                        PendingOk -> expire_check(Check, PendingOk, Cfg, User, Room, Deadline)
+                    end
+            end
+    end.
+
+%% ok: every pending room was revoked and pruned; failed: some stay pending.
+-spec retry_pending(cfg(), binary(), [binary()], integer()) -> ok | failed | unavailable.
+retry_pending(_Cfg, _User, [], _Deadline) ->
+    ok;
+retry_pending(Cfg, User, Pending, Deadline) ->
+    Ctx = revoke_ctx(Cfg, Deadline),
+    {Revoked, Result} = revoke_pending(Ctx, User, Pending, [], ok),
+    _ = geo_membership:prune_pending(User, Revoked),
+    Result.
+
+-spec revoke_pending(geo_room_access:ctx(), binary(), [binary()], [binary()], ok | failed) ->
+    {[binary()], ok | failed | unavailable}.
+revoke_pending(_Ctx, _User, [], Revoked, Result) ->
+    {Revoked, Result};
+revoke_pending(Ctx, User, [Room | Rest], Revoked, Result) ->
+    case geo_room_access:revoke(Ctx, Room, User) of
+        ok -> revoke_pending(Ctx, User, Rest, [Room | Revoked], Result);
+        {error, unavailable} -> {Revoked, unavailable};
+        {error, _} -> revoke_pending(Ctx, User, Rest, Revoked, failed)
+    end.
+
+-spec expire_check(precheck(), ok | failed, cfg(), binary(), binary(), integer()) ->
+    {done, expiry_outcome()} | retry.
+expire_check(fresh, ok, _Cfg, _User, _Room, _Deadline) ->
+    {done, fresh};
+expire_check(fresh, failed, _Cfg, _User, _Room, _Deadline) ->
+    {done, failed};
+expire_check(check, PendingOk, Cfg, User, Room, Deadline) ->
+    case read_occupancy(Cfg, Room, User, Deadline) of
+        unavailable ->
+            retry;
+        {error, Reason} ->
+            logger:warning(#{
+                event => reconcile_failed, step => list_occupants, reason => Reason
+            }),
+            expire_act(expire_verdict(unknown), PendingOk, Cfg, User, Room, Deadline);
+        Known ->
+            expire_act(expire_verdict(Known), PendingOk, Cfg, User, Room, Deadline)
+    end.
+
+-spec expire_act(verdict(), ok | failed, cfg(), binary(), binary(), integer()) ->
+    {done, expiry_outcome()} | retry.
+expire_act(keep, _PendingOk, _Cfg, User, Room, _Deadline) ->
+    case geo_membership:refresh(User, Room) of
+        ok -> {done, kept};
+        {error, changed} -> {done, gone};
+        {error, unavailable} -> {done, failed}
+    end;
+expire_act(skip, _PendingOk, _Cfg, _User, _Room, _Deadline) ->
+    {done, skipped};
+expire_act(forget, PendingOk, _Cfg, User, Room, _Deadline) ->
+    %% Not loaded: nothing to revoke now; the inert membership is handled when the room loads.
+    forgotten(PendingOk, User, Room);
+expire_act(revoke, PendingOk, Cfg, User, Room, Deadline) ->
+    case geo_room_access:revoke(revoke_ctx(Cfg, Deadline), Room, User) of
+        ok -> forgotten(PendingOk, User, Room);
+        {error, unavailable} -> retry;
+        {error, _} -> {done, failed}
+    end.
+
+%% The row goes only when nothing is left pending; otherwise the next tick retries.
+-spec forgotten(ok | failed, binary(), binary()) -> {done, expired | failed}.
+forgotten(failed, _User, _Room) ->
+    {done, failed};
+forgotten(ok, User, Room) ->
+    case geo_membership:forget(User, Room) of
+        ok -> {done, expired};
+        {error, changed} -> {done, expired};
+        {error, unavailable} -> {done, failed}
+    end.
 
 %%% One member -----------------------------------------------------------------------------
 
@@ -353,12 +621,18 @@ member_unit(Cfg, Room, User) ->
 
 -spec locked_unit(cfg(), binary(), binary(), integer()) -> {done, outcome()} | retry.
 locked_unit(Cfg, Room, User, Deadline) ->
-    Tracked = geo_membership:current(User),
-    case occupancy(Tracked, Cfg, Room, User, Deadline) of
-        unavailable ->
-            retry;
-        Occupant ->
-            act(decide(Tracked, Room, Occupant), Tracked, Cfg, Room, User, Deadline)
+    case with_timeout(Deadline) of
+        %% The lock was granted late: no time for an admin call, not a MongooseIM failure.
+        {error, unavailable} ->
+            {done, busy};
+        {ok, _} ->
+            Tracked = geo_membership:current(User),
+            case occupancy(Tracked, Cfg, Room, User, Deadline) of
+                unavailable ->
+                    retry;
+                Occupant ->
+                    act(decide(Tracked, Room, Occupant), Tracked, Cfg, Room, User, Deadline)
+            end
     end.
 
 %% Read right before deciding; only needed for a user geo_membership does not track.
@@ -366,21 +640,35 @@ locked_unit(Cfg, Room, User, Deadline) ->
     boolean() | unknown | unavailable.
 occupancy({ok, _}, _Cfg, _Room, _User, _Deadline) ->
     unknown;
-occupancy(none, #{admin := Admin}, Room, User, Deadline) ->
+occupancy(none, Cfg, Room, User, Deadline) ->
+    case read_occupancy(Cfg, Room, User, Deadline) of
+        {error, Reason} ->
+            logger:warning(#{
+                event => reconcile_failed, step => list_occupants, reason => Reason
+            }),
+            unknown;
+        room_not_found ->
+            logger:warning(#{
+                event => reconcile_failed, step => list_occupants, reason => room_not_found
+            }),
+            unknown;
+        Other ->
+            Other
+    end.
+
+%% One listRoomUsers call: is User an occupant of Room right now?
+-spec read_occupancy(cfg(), binary(), binary(), integer()) ->
+    boolean() | room_not_found | unavailable | {error, term()}.
+read_occupancy(#{admin := Admin}, Room, User, Deadline) ->
     case with_timeout(Deadline) of
         {error, unavailable} ->
             unavailable;
         {ok, Timeout} ->
             case geo_xmpp_admin:list_occupants(Admin, Room, Timeout) of
-                {ok, Occupants} ->
-                    lists:member(User, Occupants);
-                {error, unavailable} ->
-                    unavailable;
-                {error, Reason} ->
-                    logger:warning(#{
-                        event => reconcile_failed, step => list_occupants, reason => Reason
-                    }),
-                    unknown
+                {ok, Occupants} -> lists:member(User, Occupants);
+                {error, unavailable} -> unavailable;
+                {error, room_not_found} -> room_not_found;
+                {error, Reason} -> {error, Reason}
             end
     end.
 
@@ -401,15 +689,7 @@ act(adopt, _Tracked, _Cfg, Room, User, _Deadline) ->
             {done, failed}
     end;
 act(revoke, Tracked, Cfg, Room, User, Deadline) ->
-    #{admin := Admin, xmpp_domain := Domain, muc_domain := MucDomain, room_owner := Owner} = Cfg,
-    Ctx = #{
-        admin => Admin,
-        xmpp_domain => Domain,
-        muc_domain => MucDomain,
-        room_owner => Owner,
-        deadline => Deadline
-    },
-    case geo_room_access:revoke(Ctx, Room, User) of
+    case geo_room_access:revoke(revoke_ctx(Cfg, Deadline), Room, User) of
         ok ->
             {done, revoked};
         {error, Reason} ->
@@ -421,24 +701,35 @@ act(revoke, Tracked, Cfg, Room, User, Deadline) ->
             end
     end.
 
+-spec revoke_ctx(cfg(), integer()) -> geo_room_access:ctx().
+revoke_ctx(
+    #{admin := Admin, xmpp_domain := Domain, muc_domain := MucDomain, room_owner := Owner},
+    Deadline
+) ->
+    #{
+        admin => Admin,
+        xmpp_domain => Domain,
+        muc_domain => MucDomain,
+        room_owner => Owner,
+        deadline => Deadline
+    }.
+
 -spec pending({ok, binary()} | none, binary(), binary()) -> ok | {error, unavailable}.
 pending({ok, _}, User, Room) -> geo_membership:requeue(User, [Room]);
 pending(none, _User, _Room) -> ok.
 
 %%% Queue ----------------------------------------------------------------------------------
 
--spec enqueue(binary(), state()) -> state().
-enqueue(Room, State) ->
-    enqueue_all([Room], State).
-
-%% Cell rooms of the MUC domain only; deduplicated; at most ?MAX_QUEUE queued. Anything beyond
-%% is dropped with one warning per full-queue streak.
--spec enqueue_all([binary()], state()) -> state().
-enqueue_all(Rooms, #{cfg := #{muc_domain := MucDomain}} = State) ->
+%% Valid units only (cell rooms of the MUC domain; expire units also need a pseudonymous user);
+%% deduplicated by key, the first queued wins; at most ?MAX_QUEUE queued. Anything beyond is
+%% dropped with one warning per full-queue streak.
+-spec enqueue_all([unit()], state()) -> state().
+enqueue_all(Units, #{cfg := Cfg} = State) ->
     {Added, Dropped} = lists:foldl(
-        fun(Room, {S, Drop}) ->
+        fun(Unit, {S, Drop}) ->
             #{queued := Queued, qlen := Len, queue := Queue} = S,
-            case geo_room_name:is_room_jid(Room, MucDomain) andalso not maps:is_key(Room, Queued) of
+            Key = unit_key(Unit),
+            case valid_unit(Unit, Cfg) andalso not maps:is_key(Key, Queued) of
                 false ->
                     {S, Drop};
                 true when Len >= ?MAX_QUEUE ->
@@ -446,8 +737,8 @@ enqueue_all(Rooms, #{cfg := #{muc_domain := MucDomain}} = State) ->
                 true ->
                     {
                         S#{
-                            queue := queue:in(Room, Queue),
-                            queued := Queued#{Room => true},
+                            queue := queue:in(Unit, Queue),
+                            queued := Queued#{Key => true},
                             qlen := Len + 1
                         },
                         Drop
@@ -455,9 +746,19 @@ enqueue_all(Rooms, #{cfg := #{muc_domain := MucDomain}} = State) ->
             end
         end,
         {State, 0},
-        Rooms
+        Units
     ),
     note_dropped(Dropped, Added).
+
+-spec valid_unit(unit(), cfg()) -> boolean().
+valid_unit({room, Room}, #{muc_domain := MucDomain}) ->
+    geo_room_name:is_room_jid(Room, MucDomain);
+valid_unit({expire, User, Room, _Cutoff}, #{muc_domain := MucDomain} = Cfg) ->
+    geo_room_name:is_room_jid(Room, MucDomain) andalso is_pseudonym(User, Cfg).
+
+-spec unit_key(unit()) -> unit_key().
+unit_key({room, Room}) -> {room, Room};
+unit_key({expire, User, Room, _Cutoff}) -> {expire, User, Room}.
 
 -spec note_dropped(non_neg_integer(), state()) -> state().
 note_dropped(0, State) ->
@@ -468,14 +769,15 @@ note_dropped(Dropped, State) ->
     logger:warning(#{event => reconcile_queue_full, dropped => Dropped}),
     State#{full_logged := true}.
 
--spec enqueue_front(binary(), state()) -> state().
-enqueue_front(Room, #{queued := Queued, qlen := Len, queue := Queue} = State) ->
-    case maps:is_key(Room, Queued) of
+-spec enqueue_front(unit(), state()) -> state().
+enqueue_front(Unit, #{queued := Queued, qlen := Len, queue := Queue} = State) ->
+    Key = unit_key(Unit),
+    case maps:is_key(Key, Queued) of
         true ->
             State;
         false ->
             State#{
-                queue := queue:in_r(Room, Queue), queued := Queued#{Room => true}, qlen := Len + 1
+                queue := queue:in_r(Unit, Queue), queued := Queued#{Key => true}, qlen := Len + 1
             }
     end.
 
@@ -484,7 +786,20 @@ enqueue_front(Room, #{queued := Queued, qlen := Len, queue := Queue} = State) ->
 -spec arm_list(non_neg_integer(), state()) -> state().
 arm_list(Delay, #{list_t := Old} = State) ->
     cancel(Old),
-    State#{list_t := erlang:send_after(Delay, self(), {timer, list})}.
+    {Ref, Tags} = arm(list, Delay, State),
+    State#{list_t := Ref, tags := Tags}.
+
+%% A requested sweep (geo_membership restarted): pull an armed periodic timer forward to Delay,
+%% whatever `attempt` is (it is shared with unit backoff; if MongooseIM is down the sweep just
+%% defers with its own backoff). A shorter timer and a timer already fired are left alone.
+-spec arm_list_soon(non_neg_integer(), state()) -> state().
+arm_list_soon(Delay, #{list_t := Ref} = State) when is_reference(Ref) ->
+    case erlang:read_timer(Ref) of
+        Left when is_integer(Left), Left > Delay -> arm_list(Delay, State);
+        _ -> State
+    end;
+arm_list_soon(Delay, State) ->
+    arm_list(Delay, State).
 
 -spec arm_list_if_idle(non_neg_integer(), state()) -> state().
 arm_list_if_idle(_Delay, #{list_t := Ref} = State) when is_reference(Ref) -> State;
@@ -498,7 +813,22 @@ ensure_work(Delay, State) -> arm_work(Delay, State).
 -spec arm_work(non_neg_integer(), state()) -> state().
 arm_work(Delay, #{work_t := Old} = State) ->
     cancel(Old),
-    State#{work_t := erlang:send_after(Delay, self(), {timer, work})}.
+    {Ref, Tags} = arm(work, Delay, State),
+    State#{work_t := Ref, tags := Tags}.
+
+-spec arm_tick(pos_integer(), state()) -> state().
+arm_tick(Delay, #{tick_t := Old} = State) ->
+    cancel(Old),
+    {Ref, Tags} = arm(tick, Delay, State),
+    State#{tick_t := Ref, tags := Tags}.
+
+%% Every armed timer's message carries a fresh tag; a message whose tag is no longer the
+%% current one (the timer was re-armed after the message was already sent) is ignored.
+-spec arm(timer_kind(), non_neg_integer(), state()) ->
+    {reference(), #{timer_kind() => reference()}}.
+arm(Kind, Delay, #{tags := Tags}) ->
+    Tag = make_ref(),
+    {erlang:send_after(Delay, self(), {timer, Kind, Tag}), Tags#{Kind => Tag}}.
 
 -spec cancel(undefined | reference()) -> ok.
 cancel(undefined) ->
@@ -531,6 +861,14 @@ zero_counts() ->
         busy => 0,
         skipped => 0
     }.
+
+-spec zero_ecounts() -> expiry_counts().
+zero_ecounts() ->
+    #{expired => 0, kept => 0, fresh => 0, gone => 0, failed => 0, busy => 0, skipped => 0}.
+
+-spec ebump(expiry_outcome(), state()) -> state().
+ebump(Outcome, #{ecounts := Counts} = State) ->
+    State#{ecounts := Counts#{Outcome := maps:get(Outcome, Counts) + 1}}.
 
 %% Every processed member counts once under `members` and once under its outcome.
 -spec count(outcome(), state()) -> state().

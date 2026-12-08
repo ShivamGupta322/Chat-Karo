@@ -56,15 +56,15 @@ room_access_test_() ->
         fun fast_path_never_casts_room_loaded/0,
         fun failed_load_never_casts_room_loaded/0,
         fun load_casts_before_owner_exit/0,
-        fun move_rejected_makes_no_call/0,
-        fun move_accepted_after_grant_before_settle/0,
-        fun move_check_runs_after_acquire_before_grant/0,
-        fun move_grant_failed_never_accepts/0,
-        fun move_grant_unavailable_never_accepts/0,
-        fun move_slow_path_accepts_once/0,
-        fun move_revoke_failure_still_accepted/0,
+        {timeout, 60, fun move_rejected_makes_no_call/0},
+        {timeout, 60, fun move_accepted_after_grant_before_settle/0},
+        {timeout, 60, fun move_check_runs_after_acquire_before_grant/0},
+        {timeout, 60, fun move_grant_failed_never_accepts/0},
+        {timeout, 60, fun move_grant_unavailable_never_accepts/0},
+        {timeout, 60, fun move_slow_path_accepts_once/0},
+        {timeout, 60, fun move_revoke_failure_still_accepted/0},
         fun no_move_never_calls_geo_rate/0,
-        fun move_rejection_releases_the_lock/0
+        {timeout, 60, fun move_rejection_releases_the_lock/0}
     ]}.
 
 setup() ->

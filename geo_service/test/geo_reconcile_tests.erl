@@ -45,7 +45,35 @@ not_running_test() ->
     ?assertEqual(undefined, whereis(geo_reconcile)),
     ?assertEqual(ok, geo_reconcile:request_sweep()),
     ?assertEqual(ok, geo_reconcile:room_loaded(?R1)),
-    ?assertEqual({error, busy}, geo_reconcile:sweep_now()).
+    ?assertEqual({error, busy}, geo_reconcile:sweep_now()),
+    ?assertEqual({error, busy}, geo_reconcile:expire_now(0)).
+
+expire_precheck_test_() ->
+    Entry = fun(Current, Active) ->
+        {ok, #{current => Current, pending => [], active_ms => Active}}
+    end,
+    [
+        ?_assertEqual(gone, geo_reconcile:expire_precheck(none, ?R1, 100)),
+        ?_assertEqual(gone, geo_reconcile:expire_precheck(none, ?R1, force)),
+        ?_assertEqual(gone, geo_reconcile:expire_precheck(Entry(?R2, 0), ?R1, 100)),
+        ?_assertEqual(gone, geo_reconcile:expire_precheck(Entry(?R2, 0), ?R1, force)),
+        ?_assertEqual(check, geo_reconcile:expire_precheck(Entry(?R1, 99), ?R1, 100)),
+        ?_assertEqual(fresh, geo_reconcile:expire_precheck(Entry(?R1, 100), ?R1, 100)),
+        ?_assertEqual(fresh, geo_reconcile:expire_precheck(Entry(?R1, 101), ?R1, 100)),
+        ?_assertEqual(check, geo_reconcile:expire_precheck(Entry(?R1, 101), ?R1, force)),
+        %% monotonic time may be negative
+        ?_assertEqual(check, geo_reconcile:expire_precheck(Entry(?R1, -500), ?R1, -100)),
+        ?_assertEqual(fresh, geo_reconcile:expire_precheck(Entry(?R1, -50), ?R1, -100)),
+        ?_assertEqual(check, geo_reconcile:expire_precheck(Entry(?R1, 0), ?R1, force))
+    ].
+
+expire_verdict_test_() ->
+    [
+        ?_assertEqual(keep, geo_reconcile:expire_verdict(true)),
+        ?_assertEqual(revoke, geo_reconcile:expire_verdict(false)),
+        ?_assertEqual(forget, geo_reconcile:expire_verdict(room_not_found)),
+        ?_assertEqual(skip, geo_reconcile:expire_verdict(unknown))
+    ].
 
 %%% Process behaviour ----------------------------------------------------------------------
 
@@ -79,7 +107,35 @@ reconcile_test_() ->
         fun revoke_raising_is_contained/0,
         fun format_status_has_no_user_or_room/0,
         fun crash_exits_reconcile_failed_and_logs_no_jid/0,
-        fun log_events_are_atoms_and_integers/0
+        fun log_events_are_atoms_and_integers/0,
+        fun periodic_sweep_rearms_after_a_sweep/0,
+        fun on_load_drain_does_not_rearm_the_sweep/0,
+        fun stale_timer_messages_are_ignored/0,
+        fun request_sweep_during_a_unit_backoff_is_not_lost/0,
+        {timeout, 30, fun late_lock_grant_is_busy_not_deferred/0}
+    ]}.
+
+expiry_test_() ->
+    {foreach, fun setup/0, fun teardown/1, [
+        fun occupant_is_refreshed_not_revoked/0,
+        fun non_occupant_is_revoked_then_forgotten/0,
+        fun room_not_found_is_forgotten_without_loading/0,
+        fun occupancy_error_is_skipped/0,
+        fun unavailable_requeues_unit_with_backoff/0,
+        fun busy_lock_keeps_row_and_next_round_expires/0,
+        fun moved_or_refreshed_since_queued_makes_no_admin_call/0,
+        fun pending_is_revoked_first_and_pruned/0,
+        fun failed_pending_revoke_keeps_the_row/0,
+        fun failed_current_revoke_keeps_the_row/0,
+        fun forced_unit_skips_window_not_occupancy/0,
+        fun tick_queues_candidates_with_cap_and_rearms/0,
+        fun table_over_cap_queues_oldest_forced_and_warns_once/0,
+        fun expire_units_dedupe/0,
+        fun expire_units_share_the_queue_cap/0,
+        fun expiry_done_logged_only_when_something_happened/0,
+        fun unit_exception_is_contained_and_logs_class_only/0,
+        fun expiry_logs_and_status_are_clean/0,
+        {timeout, 30, fun late_lock_grant_expire_is_busy/0}
     ]}.
 
 setup() ->
@@ -94,6 +150,13 @@ setup() ->
     meck:expect(geo_membership, current, 1, none),
     meck:expect(geo_membership, adopt, 2, ok),
     meck:expect(geo_membership, requeue, 2, ok),
+    meck:expect(geo_membership, entry, 1, none),
+    meck:expect(geo_membership, refresh, 2, ok),
+    meck:expect(geo_membership, forget, 2, ok),
+    meck:expect(geo_membership, prune_pending, 2, ok),
+    meck:expect(geo_membership, expiry_candidates, 2, []),
+    meck:expect(geo_membership, size, 0, 0),
+    meck:expect(geo_membership, oldest, 1, []),
     meck:expect(geo_room_access, revoke, 3, ok),
     ?TABLE = ets:new(?TABLE, [named_table, public, duplicate_bag]),
     ok = logger:add_handler(?HANDLER, ?MODULE, #{level => all}),
@@ -115,17 +178,28 @@ log(#{msg := {report, Report}}, _Config) ->
 log(_Event, _Config) ->
     ok.
 
-cfg(Delay) ->
-    #{
-        admin => #{},
-        xmpp_domain => <<"chaterl.localhost">>,
-        muc_domain => <<"muc.chaterl.localhost">>,
-        room_owner => <<"nearby-rooms">>,
-        start_delay_ms => Delay
-    }.
+%% Long sweep interval, expiry window and tick by default: the existing cases see no timers.
+cfg(Delay, Overrides) ->
+    maps:merge(
+        #{
+            admin => #{},
+            xmpp_domain => <<"chaterl.localhost">>,
+            muc_domain => <<"muc.chaterl.localhost">>,
+            room_owner => <<"nearby-rooms">>,
+            start_delay_ms => Delay,
+            sweep_interval_ms => 3600000,
+            expiry_ms => 1800000,
+            expiry_tick_ms => 3600000,
+            max_rows => 100000
+        },
+        Overrides
+    ).
 
 start(Delay) ->
-    {ok, Pid} = geo_reconcile:start_link(cfg(Delay)),
+    start(Delay, #{}).
+
+start(Delay, Overrides) ->
+    {ok, Pid} = geo_reconcile:start_link(cfg(Delay, Overrides)),
     unlink(Pid),
     Pid.
 
@@ -142,8 +216,11 @@ stop(Pid) ->
     end.
 
 restart(Delay) ->
+    restart(Delay, #{}).
+
+restart(Delay, Overrides) ->
     stop(whereis(geo_reconcile)),
-    start(Delay).
+    start(Delay, Overrides).
 
 %%% Cases ----------------------------------------------------------------------------------
 
@@ -253,7 +330,7 @@ tracked_elsewhere_unavailable_revoke_requeues_and_retries() ->
     ?assertEqual([[?U1, [?R1]]], mod_calls(geo_membership, requeue)),
     %% the room is back at the front
     #{queue := Queue} = sys:get_state(whereis(geo_reconcile)),
-    ?assertEqual([?R1], queue:to_list(Queue)).
+    ?assertEqual([{room, ?R1}], queue:to_list(Queue)).
 
 untracked_occupant_is_adopted() ->
     members(?R1, [?U1]),
@@ -368,7 +445,7 @@ unavailable_mid_room_backs_off_and_logs_once() ->
     ok = geo_reconcile:room_loaded(?R1),
     wait_until(fun() -> maps:get(attempt, sys:get_state(Pid)) =:= 1 end),
     #{work_t := T1, queue := Q1} = sys:get_state(Pid),
-    ?assertEqual([?R1], queue:to_list(Q1)),
+    ?assertEqual([{room, ?R1}], queue:to_list(Q1)),
     ?assert(erlang:read_timer(T1) > 4000),
     ?assert(erlang:read_timer(T1) =< 5000),
     fire_work(Pid),
@@ -578,7 +655,439 @@ log_events_are_atoms_and_integers() ->
     ),
     assert_clean(printed(Events)).
 
+%%% Periodic sweep, timer tags, late grant ------------------------------------------------
+
+periodic_sweep_rearms_after_a_sweep() ->
+    meck:expect(geo_xmpp_admin, list_rooms, 4, {ok, [?R1]}),
+    restart(0, #{sweep_interval_ms => 150}),
+    %% no sweep_now, no request: the sweeps keep coming
+    wait_until(fun() -> length(events(reconcile_done)) >= 3 end),
+    ?assert(length(admin_calls(list_rooms)) >= 3).
+
+%% After sweep_now the next periodic sweep is armed once; a room-load drain leaves it alone, and
+%% a second sweep_now replaces it instead of stacking.
+on_load_drain_does_not_rearm_the_sweep() ->
+    Pid = whereis(geo_reconcile),
+    ?assertMatch({ok, _}, geo_reconcile:sweep_now()),
+    #{list_t := T1} = sys:get_state(Pid),
+    ?assert(is_reference(T1)),
+    ?assert(erlang:read_timer(T1) > 3000000),
+    members(?R1, [?U1]),
+    ok = geo_reconcile:room_loaded(?R1),
+    wait_until(fun() -> mod_calls(geo_room_access, revoke) =/= [] end),
+    wait_until(fun() -> maps:get(qlen, sys:get_state(Pid)) =:= 0 end),
+    timer:sleep(100),
+    #{list_t := T2} = sys:get_state(Pid),
+    ?assertEqual(T1, T2),
+    ?assertMatch({ok, _}, geo_reconcile:sweep_now()),
+    #{list_t := T3} = sys:get_state(Pid),
+    ?assertNotEqual(T1, T3),
+    timer:sleep(100),
+    ?assertEqual(2, length(admin_calls(list_rooms))).
+
+%% A unit is backing off (attempt >= 1) while the long periodic list timer is armed: a
+%% request_sweep (geo_membership restarted) still pulls the sweep forward to the start delay.
+request_sweep_during_a_unit_backoff_is_not_lost() ->
+    Pid = restart(1000),
+    wait_until(fun() ->
+        #{list_t := T, sweeping := S} = sys:get_state(Pid),
+        S =:= false andalso is_reference(T) andalso erlang:read_timer(T) > 3000000
+    end),
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {error, unavailable}),
+    fire(Pid, tick),
+    wait_until(fun() -> maps:get(attempt, sys:get_state(Pid)) >= 1 end),
+    ok = geo_reconcile:request_sweep(),
+    #{list_t := T2} = sys:get_state(Pid),
+    ?assert(erlang:read_timer(T2) =< 5000).
+
+stale_timer_messages_are_ignored() ->
+    Pid = whereis(geo_reconcile),
+    #{list_t := L, tick_t := T, tags := Tags} = sys:get_state(Pid),
+    [Pid ! {timer, K, make_ref()} || K <- [list, work, tick]],
+    %% the pre-tag shape and a non-reference tag are ignored as well
+    [Pid ! {timer, K} || K <- [list, work, tick]],
+    Pid ! {timer, work, not_a_ref},
+    _ = sys:get_state(Pid),
+    timer:sleep(100),
+    ?assertEqual([], admin_calls(list_rooms)),
+    ?assertEqual([], mod_calls(geo_membership, size)),
+    ?assert(is_process_alive(Pid)),
+    ?assertMatch(#{list_t := L, tick_t := T, tags := Tags}, sys:get_state(Pid)).
+
+%% The lock is granted with less than the minimum call time left: nothing is asked of
+%% MongooseIM, the member counts as busy and no backoff or `reconcile_deferred` follows.
+late_lock_grant_is_busy_not_deferred() ->
+    meck:expect(geo_membership, acquire, fun(_, _) ->
+        timer:sleep(3850),
+        ok
+    end),
+    listed([?R1]),
+    members(?R1, [?U1]),
+    ?assertMatch({ok, #{members := 1, busy := 1, revoked := 0}}, geo_reconcile:sweep_now()),
+    ?assertEqual([], admin_calls(list_occupants)),
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([], events(reconcile_deferred)),
+    ?assertMatch(#{attempt := 0}, sys:get_state(whereis(geo_reconcile))),
+    ?assertEqual(1, length(mod_calls(geo_membership, release))).
+
+late_lock_grant_expire_is_busy() ->
+    meck:expect(geo_membership, acquire, fun(_, _) ->
+        timer:sleep(3850),
+        ok
+    end),
+    meck:expect(geo_membership, expiry_candidates, 2, [{?U1, ?R1}]),
+    stale(?R1, []),
+    ?assertMatch({ok, #{busy := 1, expired := 0}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([], admin_calls(list_occupants)),
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    ?assertEqual([], events(reconcile_deferred)),
+    ?assertMatch(#{attempt := 0}, sys:get_state(whereis(geo_reconcile))).
+
+%%% Expiry ---------------------------------------------------------------------------------
+
+occupant_is_refreshed_not_revoked() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, [?U1]}),
+    ?assertMatch({ok, #{kept := 1, expired := 0}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([[?U1, ?R1]], mod_calls(geo_membership, refresh)),
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    ?assertEqual(1, length(mod_calls(geo_membership, release))),
+    ?assertMatch([#{kept := 1, expired := 0}], events(membership_expiry_done)).
+
+non_occupant_is_revoked_then_forgotten() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, [?U2]}),
+    meck:expect(geo_room_access, revoke, fun(_, _, _) ->
+        trace(revoke),
+        ok
+    end),
+    meck:expect(geo_membership, forget, fun(_, _) ->
+        trace(forget),
+        ok
+    end),
+    ?assertMatch({ok, #{expired := 1, kept := 0}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([revoke, forget], traces()),
+    [[Ctx, ?R1, ?U1]] = mod_calls(geo_room_access, revoke),
+    ?assertMatch(#{deadline := _, muc_domain := <<"muc.chaterl.localhost">>}, Ctx),
+    ?assertEqual([[?U1, ?R1]], mod_calls(geo_membership, forget)),
+    ?assertEqual([], mod_calls(geo_membership, refresh)).
+
+room_not_found_is_forgotten_without_loading() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {error, room_not_found}),
+    ?assertMatch({ok, #{expired := 1}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([[?U1, ?R1]], mod_calls(geo_membership, forget)),
+    %% revoke/3 would load the room (create/configure/exit): it must not be called
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([], events(reconcile_failed)).
+
+occupancy_error_is_skipped() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {error, unauthorized}),
+    ?assertMatch({ok, #{skipped := 1, expired := 0}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    ?assertMatch([#{step := list_occupants, reason := unauthorized}], events(reconcile_failed)).
+
+unavailable_requeues_unit_with_backoff() ->
+    Pid = whereis(geo_reconcile),
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {error, unavailable}),
+    fire(Pid, tick),
+    wait_until(fun() -> maps:get(attempt, sys:get_state(Pid)) =:= 1 end),
+    #{work_t := T, queue := Q} = sys:get_state(Pid),
+    ?assertMatch([{expire, ?U1, ?R1, _}], queue:to_list(Q)),
+    ?assert(erlang:read_timer(T) > 4000),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([#{event => reconcile_deferred, retry_in_ms => 5000}], events(reconcile_deferred)),
+    %% back up: the same unit runs again and the streak resets
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    fire_work(Pid),
+    wait_until(fun() -> mod_calls(geo_membership, forget) =/= [] end),
+    wait_until(fun() -> maps:get(attempt, sys:get_state(Pid)) =:= 0 end).
+
+busy_lock_keeps_row_and_next_round_expires() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_membership, acquire, 2, {error, busy}),
+    ?assertMatch({ok, #{busy := 1, expired := 0}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([], admin_calls(list_occupants)),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    ?assertEqual([], mod_calls(geo_membership, release)),
+    meck:expect(geo_membership, acquire, 2, ok),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    ?assertMatch({ok, #{busy := 0, expired := 1}}, geo_reconcile:expire_now(0)).
+
+moved_or_refreshed_since_queued_makes_no_admin_call() ->
+    candidates([{?U1, ?R1}]),
+    %% moved to another room
+    stale(?R2, []),
+    ?assertMatch({ok, #{gone := 1, expired := 0}}, geo_reconcile:expire_now(0)),
+    %% row deleted
+    meck:expect(geo_membership, entry, 1, none),
+    ?assertMatch({ok, #{gone := 1}}, geo_reconcile:expire_now(0)),
+    %% active again since the cutoff was taken
+    meck:expect(geo_membership, entry, fun(_) ->
+        {ok, #{
+            current => ?R1,
+            pending => [],
+            active_ms => erlang:monotonic_time(millisecond) + 100000
+        }}
+    end),
+    ?assertMatch({ok, #{fresh := 1}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([], admin_calls(list_occupants)),
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    ?assertEqual([], mod_calls(geo_membership, refresh)),
+    %% none of these did anything worth a line
+    ?assertEqual([], events(membership_expiry_done)),
+    ?assertEqual(3, length(mod_calls(geo_membership, release))).
+
+pending_is_revoked_first_and_pruned() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, [?R2]),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    meck:expect(geo_room_access, revoke, fun(_, R, _) ->
+        trace({revoke, R}),
+        ok
+    end),
+    meck:expect(geo_membership, prune_pending, fun(_, Rooms) ->
+        trace({prune, Rooms}),
+        ok
+    end),
+    meck:expect(geo_membership, forget, fun(_, _) ->
+        trace(forget),
+        ok
+    end),
+    ?assertMatch({ok, #{expired := 1}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([{revoke, ?R2}, {prune, [?R2]}, {revoke, ?R1}, forget], traces()).
+
+%% A pending room whose revoke keeps failing stays pending; the row is not deleted.
+failed_pending_revoke_keeps_the_row() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, [?R2]),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    meck:expect(geo_room_access, revoke, fun
+        (_, ?R2, _) -> {error, failed};
+        (_, ?R1, _) -> ok
+    end),
+    ?assertMatch({ok, #{failed := 1, expired := 0}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([[?U1, []]], mod_calls(geo_membership, prune_pending)),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    %% unavailable on a pending room: the unit retries later, nothing deleted
+    meck:expect(geo_room_access, revoke, 3, {error, unavailable}),
+    Pid = whereis(geo_reconcile),
+    fire(Pid, tick),
+    wait_until(fun() -> maps:get(attempt, sys:get_state(Pid)) =:= 1 end),
+    ?assertEqual([], mod_calls(geo_membership, forget)).
+
+failed_current_revoke_keeps_the_row() ->
+    candidates([{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    meck:expect(geo_room_access, revoke, 3, {error, failed}),
+    ?assertMatch({ok, #{failed := 1, expired := 0}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([], mod_calls(geo_membership, forget)).
+
+%% force skips the idle window (the row is fresh), never the occupancy read.
+forced_unit_skips_window_not_occupancy() ->
+    meck:expect(geo_membership, size, 0, 11),
+    meck:expect(geo_membership, oldest, 1, [{?U1, ?R1}]),
+    meck:expect(geo_membership, entry, fun(_) ->
+        {ok, #{
+            current => ?R1,
+            pending => [],
+            active_ms => erlang:monotonic_time(millisecond) + 100000
+        }}
+    end),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, [?U1]}),
+    restart(3600000, #{max_rows => 10}),
+    fire(whereis(geo_reconcile), tick),
+    wait_until(fun() -> mod_calls(geo_membership, refresh) =/= [] end),
+    ?assertEqual([], mod_calls(geo_room_access, revoke)),
+    ?assertEqual([], mod_calls(geo_membership, forget)),
+    %% the same forced unit for a user who is not in the room: evicted
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    fire(whereis(geo_reconcile), tick),
+    wait_until(fun() -> mod_calls(geo_membership, forget) =/= [] end),
+    ?assertEqual([[?U1, ?R1]], mod_calls(geo_membership, forget)).
+
+tick_queues_candidates_with_cap_and_rearms() ->
+    meck:expect(geo_membership, expiry_candidates, 2, [{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, [?U1]}),
+    Before = erlang:monotonic_time(millisecond),
+    Pid = restart(3600000, #{expiry_ms => 5000, expiry_tick_ms => 100}),
+    %% the tick repeats on its own and asks for at most 512 rows idle since now - expiry_ms
+    wait_until(fun() -> length(mod_calls(geo_membership, expiry_candidates)) >= 3 end),
+    wait_until(fun() -> mod_calls(geo_membership, refresh) =/= [] end),
+    [[Cutoff, 512] | _] = mod_calls(geo_membership, expiry_candidates),
+    ?assert(Cutoff >= Before - 5000),
+    ?assert(Cutoff =< erlang:monotonic_time(millisecond) - 5000),
+    ?assert(is_process_alive(Pid)).
+
+table_over_cap_queues_oldest_forced_and_warns_once() ->
+    Pid = restart(3600000, #{max_rows => 100}),
+    meck:expect(geo_membership, size, 0, 150),
+    meck:expect(geo_membership, oldest, 1, [{?U1, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    fire(Pid, tick),
+    wait_until(fun() -> mod_calls(geo_membership, forget) =/= [] end),
+    ?assertEqual([[50]], mod_calls(geo_membership, oldest)),
+    %% the window query only gets what is left of the 512 units of this tick (the mock
+    %% returned one forced row)
+    ?assertMatch([[_, 511]], mod_calls(geo_membership, expiry_candidates)),
+    ?assertEqual(
+        [#{event => membership_table_full, rows => 150, max_rows => 100}],
+        events(membership_table_full)
+    ),
+    %% an excess above 512 is capped
+    meck:expect(geo_membership, size, 0, 100000),
+    fire(Pid, tick),
+    wait_until(fun() -> length(mod_calls(geo_membership, oldest)) =:= 2 end),
+    ?assertEqual([[50], [512]], mod_calls(geo_membership, oldest)),
+    ?assertEqual(2, length(events(membership_table_full))),
+    %% at or under the cap: no warning
+    meck:expect(geo_membership, size, 0, 100),
+    fire(Pid, tick),
+    timer:sleep(100),
+    ?assertEqual(2, length(events(membership_table_full))).
+
+%% The same {expire, User, Room} is queued once, whatever the cutoff.
+expire_units_dedupe() ->
+    Pid = whereis(geo_reconcile),
+    candidates([{?U1, ?R1}, {?U1, ?R1}, {?U2, ?R1}]),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, [?U1, ?U2]}),
+    ok = sys:suspend(Pid),
+    Self = self(),
+    Callers = [
+        spawn(fun() -> Self ! {done, N, geo_reconcile:expire_now(0)} end)
+     || N <- [1, 2]
+    ],
+    timer:sleep(100),
+    ok = sys:resume(Pid),
+    [
+        receive
+            {done, N, {ok, #{kept := 2}}} -> ok
+        after 5000 -> error(no_answer)
+        end
+     || N <- [1, 2]
+    ],
+    ?assertEqual(2, length(admin_calls(list_occupants))),
+    _ = Callers.
+
+%% Expire units and room units share the 4096 slots; the overflow is logged once.
+expire_units_share_the_queue_cap() ->
+    Pid = whereis(geo_reconcile),
+    candidates([{?U1, ?R1}]),
+    ok = sys:suspend(Pid),
+    [ok = geo_reconcile:room_loaded(cell_room(N)) || N <- lists:seq(1, 4096)],
+    spawn(fun() -> geo_reconcile:expire_now(0) end),
+    timer:sleep(100),
+    ok = sys:resume(Pid),
+    wait_until(fun() -> events(reconcile_queue_full) =/= [] end),
+    ?assertEqual([#{event => reconcile_queue_full, dropped => 1}], events(reconcile_queue_full)).
+
+expiry_done_logged_only_when_something_happened() ->
+    candidates([{?U1, ?R1}]),
+    meck:expect(geo_membership, entry, 1, none),
+    ?assertMatch({ok, #{gone := 1}}, geo_reconcile:expire_now(0)),
+    ?assertEqual([], events(membership_expiry_done)),
+    stale(?R1, []),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, []}),
+    ?assertMatch({ok, #{expired := 1}}, geo_reconcile:expire_now(0)),
+    [Done] = events(membership_expiry_done),
+    ?assertEqual(
+        lists:sort([event, expired, kept, fresh, gone, failed, busy, skipped]),
+        lists:sort(maps:keys(Done))
+    ),
+    %% the counts are per drain: the next one starts at zero
+    ?assertMatch({ok, #{expired := 1, gone := 0}}, geo_reconcile:expire_now(0)).
+
+unit_exception_is_contained_and_logs_class_only() ->
+    Pid = whereis(geo_reconcile),
+    candidates([{?U1, ?R1}]),
+    meck:expect(geo_membership, entry, fun(U) -> error({boom, U, ?R1}) end),
+    ?assertMatch({ok, #{failed := 1}}, geo_reconcile:expire_now(0)),
+    ?assert(is_process_alive(Pid)),
+    ?assertEqual(1, length(mod_calls(geo_membership, release))),
+    ?assertEqual(
+        [#{event => reconcile_failed, step => expire, reason => error}],
+        events(reconcile_failed)
+    ),
+    assert_clean(printed(events())).
+
+expiry_logs_and_status_are_clean() ->
+    Pid = whereis(geo_reconcile),
+    candidates([{?U1, ?R1}, {?U2, ?R2}]),
+    stale(?R1, [?R2]),
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {ok, [?U2]}),
+    meck:expect(geo_room_access, revoke, 3, {error, failed}),
+    {ok, _} = geo_reconcile:expire_now(0),
+    Events = events(),
+    ?assert(length(Events) >= 1),
+    ?assertMatch([#{event := membership_expiry_done, failed := 1}], Events),
+    lists:foreach(
+        fun(Event) ->
+            maps:foreach(
+                fun(K, V) ->
+                    ?assert(is_atom(K)),
+                    ?assert(is_atom(V) orelse is_integer(V))
+                end,
+                Event
+            )
+        end,
+        Events
+    ),
+    assert_clean(printed(Events)),
+    %% with expire units waiting for a backoff
+    meck:expect(geo_xmpp_admin, list_occupants, 3, {error, unavailable}),
+    fire(Pid, tick),
+    wait_until(fun() -> maps:get(attempt, sys:get_state(Pid)) =:= 1 end),
+    Text = printed(sys:get_status(Pid)),
+    assert_clean(Text),
+    ?assertMatch(
+        #{state := #{queued := 2, attempt := 1, sweeping := false}},
+        geo_reconcile:format_status(#{
+            state => sys:get_state(Pid),
+            message => {expire, ?U1, ?R1},
+            reason => {badmatch, ?U1, ?R1},
+            log => []
+        })
+    ).
+
 %%% Helpers --------------------------------------------------------------------------------
+
+candidates(Rows) ->
+    meck:expect(geo_membership, expiry_candidates, 2, Rows).
+
+%% The row as geo_membership would return it: idle for an hour.
+stale(Room, Pending) ->
+    meck:expect(geo_membership, entry, fun(_) ->
+        {ok, #{
+            current => Room,
+            pending => Pending,
+            active_ms => erlang:monotonic_time(millisecond) - 3600000
+        }}
+    end).
+
+trace(What) ->
+    ets:insert(?TABLE, {trace, erlang:unique_integer([monotonic]), What}).
+
+traces() ->
+    [What || {_, What} <- lists:sort([{N, W} || {trace, N, W} <- ets:tab2list(?TABLE)])].
 
 members(Room, Users) ->
     meck:expect(geo_xmpp_admin, list_members, fun(_, R, _) ->
@@ -605,7 +1114,8 @@ events(Name) ->
 
 %% Only the reconcile events (other tests' stray logs are not ours).
 is_reconcile(#{event := Event}) ->
-    lists:prefix("reconcile_", atom_to_list(Event));
+    Name = atom_to_list(Event),
+    lists:prefix("reconcile_", Name) orelse lists:prefix("membership_", Name);
 is_reconcile(#{label := {gen_server, terminate}}) ->
     true;
 is_reconcile(_) ->
@@ -621,10 +1131,15 @@ printed(Term) ->
 
 %% Cancel the armed work timer and run the work step now.
 fire_work(Pid) ->
-    #{work_t := Ref} = sys:get_state(Pid),
+    fire(Pid, work).
+
+%% Cancel the armed timer of Kind (work, list or tick) and deliver its message now.
+fire(Pid, Kind) ->
+    Field = list_to_atom(atom_to_list(Kind) ++ "_t"),
+    #{Field := Ref, tags := Tags} = sys:get_state(Pid),
     true = is_reference(Ref),
     _ = erlang:cancel_timer(Ref),
-    Pid ! {timer, work},
+    Pid ! {timer, Kind, maps:get(Kind, Tags)},
     _ = sys:get_state(Pid),
     ok.
 

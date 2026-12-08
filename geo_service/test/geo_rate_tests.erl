@@ -520,7 +520,13 @@ sup_args() ->
                 password => <<"adm1n-pw">>
             }
         },
-        reconcile => #{start_delay_ms => 1000},
+        reconcile => #{
+            start_delay_ms => 1000,
+            sweep_interval_ms => 900000,
+            expiry_ms => 1800000,
+            expiry_tick_ms => 60000,
+            max_rows => 100000
+        },
         rate => cfg()
     }.
 

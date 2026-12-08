@@ -93,8 +93,9 @@ Carry-forward from 3f-1 (ADR-020):
   inflate occupant counts and hold nicknames.
 
 Carry-forward from 3f-2 (ADR-021):
-- Phase 4: expire the last membership N hours after the last locate (tracker rows need timestamps; supervised worker) and
-  bound the `geo_membership` ETS table; idle `deleteRoom` must drop the room from every tracker entry (else load-to-revoke
+- ~~Phase 4: expire the last membership N hours after the last locate (tracker rows need timestamps; supervised worker) and
+  bound the `geo_membership` ETS table~~ RESOLVED by 4c (ADR-027: `active_ms`, 30 min window, expiry tick in `geo_reconcile`,
+  `membership_max_rows` cap); still open: idle `deleteRoom` must drop the room from every tracker entry (else load-to-revoke
   recreates it); align `geo_rate` with the tracker.
 - Any account-deletion flow must revoke memberships before `removeUser` (MongooseIM 6.2.1 keeps MUC affiliations).
 - MongooseIM `loglevel` must stay `warning` or stricter (at info it logs user JID + room on affiliation changes).
@@ -106,17 +107,19 @@ Carry-forward from 3f-3 (ADR-022):
 - ~~Priority: idle WebSocket drops~~ RESOLVED 2026-12-02 (ADR-010 amendment): `mod_websockets` `timeout` defaulted to 60 s and
   closed every idle client before mod_ping's first ping (~92 s), so idle tabs reconnected every minute and left ghost nicknames.
   Set to 150 s; verified live (idle web tab 181 s with 0 reconnects and no idle-drop ghosts; dead clients still reaped at ~124 s).
-- Ghosts on abrupt closes remain: an abruptly closed socket (network blip, frozen/background tab, proxy timeout) leaves an
+- ~~Ghosts on abrupt closes remain~~ SHORTENED by 4c (ADR-027, U2-A): `mod_ping` is now 30/15 s, so an orphaned session is killed
+  60 s after the client's last stanza (was 124 s). Original note: an abruptly closed socket (network blip, frozen/background tab, proxy timeout) leaves an
   orphaned c2s session holding the nickname until mod_ping kills it (~124 s after the client's last stanza; ADR-010 amendment).
   Options: a lower `ping_interval`/`ping_req_timeout` (keep `mod_websockets` `timeout` above `ping_interval + 2 × ping_req_timeout`),
   or a Phase 6 change. Idle drops are now ruled out as a cause of the background-tab drops (Phase 2 carry-forward).
 - Phase 6 reverse proxy: its idle/read timeout must exceed 150 s (nginx's default `proxy_read_timeout` of 60 s would bring the
   idle drops back), or enable `ping_rate` below 60 s.
-- `geo_reconcile`: treat deadline exhaustion after a late lock grant as `busy`, not `unavailable` (no false `reconcile_deferred`,
-  no queue backoff); no double `rooms` count on re-list; tag timer messages with their ref; don't reset `attempt` in `listed/2`
+- `geo_reconcile`: ~~treat deadline exhaustion after a late lock grant as `busy`~~ and ~~tag timer messages with their ref~~
+  RESOLVED by 4c (ADR-027 D8); still open: no double `rooms` count on re-list; don't reset `attempt` in `listed/2`
   while a room backoff is armed; define `sweep_now` mid-sweep semantics; tidy `geo_auth` duplicate comment.
 - Scale: `listRooms` costs N+1 SQL on MongooseIM and drops rooms that don't answer within 100 ms; revisit before Phase 6.
-- Phase 4: feed membership expiry into the reconcile queue (ADR-022 D8); keep idle `deleteRoom` consistent with the tracker.
+- ~~Phase 4: feed membership expiry into the reconcile queue (ADR-022 D8)~~ RESOLVED by 4c (ADR-027 D3: one tagged queue);
+  keep idle `deleteRoom` consistent with the tracker (4d-1).
 
 Carry-forward from 3g (ADR-023):
 - Spoofing: anyone with a token can claim any location via `/api/locate` and learn that cell's room name; 3g hides cells
@@ -125,7 +128,8 @@ Carry-forward from 3g (ADR-023):
   disco#info (answered to anyone). Revisit with Phase 4 room lifecycle (or epoch-rotating names, rejected for now, P1-B).
 - IQ restore bypasses the reconciler (pre-existing): after a MongooseIM restart service disco#items lists stored room names
   and any user can load them by IQ; such rooms are never reconfigured/reconciled and stale memberships revive until the next
-  sweep. Phase 4: periodic sweep or reconcile-on-fast-path; Phase 6: restrict or rate-limit service disco.
+  sweep. ~~Phase 4: periodic sweep~~ BOUNDED by 4c (ADR-027 D6: the sweep repeats every 15 min, so a stale membership revived this way
+  is revoked within one interval; not closed); Phase 6: restrict or rate-limit service disco.
 - Key rotation renames every room (MAM of old names lost, orphans until the Phase 4 purge / idle deletion): rotate
   `ROOM_NAME_SECRET` only on a leak. Phase 4/5 recompute names from cells (neighbours via `_id $in`).
 - MongooseIM logs the probe string at warning on a denied creation; covered by the Phase 6 `loglevel` item.
@@ -135,7 +139,8 @@ Carry-forward from 3g (ADR-023):
 
 Carry-forward from 4a (ADR-024):
 - ~~Do not deploy publicly between 4a and 4b~~: closed by 4b (ADR-026).
-- No heartbeat locate: 4c's membership expiry must treat occupants as active or add a heartbeat.
+- ~~No heartbeat locate: 4c's membership expiry must treat occupants as active or add a heartbeat.~~ RESOLVED by 4c (ADR-027 D4:
+  occupants are never expired; the occupancy read is the guard, no heartbeat).
 - Small item: guard `commitMove` against a non-`moved` state (needs `moved` computed before `commitMove` in `useArea`); today the
   button is only shown when `moved` is true.
 
@@ -146,17 +151,39 @@ Carry-forward from 4b (ADR-026):
   nothing on that branch). Fix: a `session_rollback` event with `step => register` plus a reason atom; a delayed second
   remove or an orphan-account sweep (users vs profiles); optionally a longer register timeout. Also correct the header comment
   at `geo_session.erl:13`.
-- Small items: `geo_room_access_tests` is meck-heavy (~2 min) and can time out on a loaded machine (add `{timeout, …}` or share
-  one `meck:new(geo_rate)`); `ok = accept_move(...)` would read better than the bare call.
+- Small items: `geo_room_access_tests` is meck-heavy (~2 min) and can time out on a loaded machine. 4c wrapped the `move_*` cases in `{timeout, 60, …}`, but
+  `no_move_never_calls_geo_rate` still flakes inside meck's own 5 s `set_expect` call, which no eunit timeout fixes: create
+  `meck:new(geo_rate)` once in `setup/0`; `ok = accept_move(...)` would read better than the bare call.
+
+Carry-forward from 4c (ADR-027):
+- **4c-2 (user decision U3-A, right after 4c): sign-up orphan accounts.** (1) Log `session_rollback` with `step => register` and
+  `reason => unavailable | bad_response | rejected`; (2) a delayed second `removeUser` at about +30 s and +120 s, owned by a supervised
+  worker (could reuse 4c's unit queue as `{remove_account, Localpart}`; `not_found` means done); (3) correct the header comment at
+  `geo_session.erl:11-13`; (4) optionally a longer register timeout. Rejected: a `listUsers` x `profiles` sweep (O(all users), races
+  in-flight sign-ups).
+- Occupancy race: a user who rejoins between the occupancy read and `set_none` sees "removed" and is recovered by the ADR-020 path.
+- An inert membership in a room that is never loaded again stays in Postgres until 4d-1 (idle room retirement).
+- A permanently failing revoke is retried every tick (one `room_revoke_failed` per minute); more than 512 such rows could crowd out
+  healthy candidates in a tick's window query. 4d-1 must drop such rooms from the tracker (after an idle `deleteRoom`,
+  load-to-revoke would recreate the room).
+- `listRooms` N+1 SQL every 15 min (periodic sweep), bounded by 4d-1.
+- Re-arm of the periodic sweep, `expire_now`/`sweep_now` replies and `membership_expiry_done` wait for the queue to drain; `oldest/1`
+  copies the table each tick while over the cap; pending retries load an unloaded room every tick (`revoke/3`).
+- Restart order is irrelevant for correctness; restart MongooseIM first (and wait for healthy) only to reproduce the IQ-restore bypass.
+- An idle open tab keeps its membership indefinitely, by design; geo_service sees no leave events (ADR-024 occupancy guard).
+- Any future account deletion must revoke `current` and `pending` under the user's lock, `forget`, then `removeUser` (ADR-027 D9).
+- The N1 flash ("You can't open this room." for one frame on the post-expiry recovery) is the known 3f-1 carry-forward.
 
 ## Phase 4 — Room lifecycle & movement
 - Decisions (user, 2026-12-06): **P4-1-A** no per-cell geo_room processes (see item 1); **P4-2-A** slice order 4a → 4b (geo_rate +
-  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a and 4b done. Plan:
+  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a, 4b and 4c done; next 4c-2 (sign-up orphan accounts), then 4d-1. Plan:
   `.claude/plans/phase-4-breakdown.md`.
 - [ ] `geo_room` process per active cell with idle shutdown under `geo_room_sup` — superseded by P4-1-A: no per-cell processes;
       single supervised workers + a room-keyed lock (ADR-025 with the first server slice that needs it)
 - [x] Client hysteresis + automatic room switching + "you entered …" notice (slice 4a, ADR-024; live-verified 2026-12-06)
 - [x] `geo_rate`: token bucket + impossible-jump rejection; `geo_rate` also limits POST /api/session and POST /api/session/renew per client IP (trusted-proxy XFF) (slice 4b, ADR-025/026; live-verified 2026-12-06)
+- [x] Membership lifecycle: expiry 30 min after the user leaves the room (occupants never expired), periodic 15-min reconcile sweep, membership table cap, ghost reaping in 60 s via mod_ping 30/15 (slice 4c, ADR-027; live-verified 2026-12-07)
+- [ ] Sign-up orphan accounts: log the register rollback and retry the cleanup (slice 4c-2, ADR-027 U3-A)
 - [ ] Ephemeral history: MAM limited to last 24 h; idle rooms TTL'd in MongoDB
 - **Demo:** walk (or drag the dev pin) across cells and watch rooms switch
 

@@ -3,8 +3,15 @@
 %% Rooms are members-only, so "a user is in at most one cell room" means geo_service must revoke
 %% the previous room's membership when the user moves. MongooseIM 6.2.1 cannot be asked "which
 %% rooms is this user a member of", so geo_service keeps that mapping itself: an ETS table, owned
-%% by this supervised gen_server, with rows {UserJid, Current, Pending}. Pending are rooms whose
-%% revoke failed and is retried on the user's next locate.
+%% by this supervised gen_server, with rows {UserJid, Current, Pending, ActiveMs}. Pending are
+%% rooms whose revoke failed (retried on the user's next locate and by the expiry tick).
+%% ActiveMs is the owner's monotonic clock (may be negative) at the last successful locate, at
+%% adoption, or at the last expiry check that found the user in the room (ADR-027).
+%%
+%% This process only stores and guards rows. Ending a membership after a period of inactivity is
+%% done by geo_reconcile (its expiry tick reads the table through entry/1, expiry_candidates/2,
+%% size/0 and oldest/1, and changes it only through refresh/2, prune_pending/2 and forget/2, all
+%% under the user's lock).
 %%
 %% The same process serialises /api/locate per user: acquire/2 grants a lock (FIFO, at most 4
 %% waiters per user, the holder is monitored so a crash releases it). Different users never
@@ -21,7 +28,9 @@
 
 -export([start_link/0]).
 -export([acquire/2, release/1, settle/2, requeue/2, current/1, adopt/2]).
--export([settle_entry/2, requeue_entry/3]).
+-export([refresh/2, prune_pending/2, forget/2]).
+-export([entry/1, expiry_candidates/2, size/0, oldest/1]).
+-export([settle_entry/3, requeue_entry/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 -export_type([entry/0]).
 
@@ -30,7 +39,7 @@
 -define(MAX_PENDING, 16).
 -define(MIN_CALL_MS, 250).
 
--type entry() :: #{current := binary(), pending := [binary()]}.
+-type entry() :: #{current := binary(), pending := [binary()], active_ms := integer()}.
 -type lock() :: {pid(), reference(), queue:queue({gen_server:from(), pid()})}.
 -type state() :: #{locks := #{binary() => lock()}, monitors := #{reference() => binary()}}.
 
@@ -103,21 +112,84 @@ adopt(UserJid, Room) ->
 -spec current(UserJid :: binary()) -> {ok, binary()} | none.
 current(UserJid) ->
     try ets:lookup(?TABLE, UserJid) of
-        [{UserJid, Current, _Pending}] -> {ok, Current};
+        [{UserJid, Current, _Pending, _ActiveMs}] -> {ok, Current};
         _ -> none
     catch
         error:badarg -> none
     end.
 
+%% Whole row, read in the caller.
+-spec entry(UserJid :: binary()) -> {ok, entry()} | none.
+entry(UserJid) ->
+    try ets:lookup(?TABLE, UserJid) of
+        [{UserJid, Current, Pending, ActiveMs}] ->
+            {ok, #{current => Current, pending => Pending, active_ms => ActiveMs}};
+        _ ->
+            none
+    catch
+        error:badarg -> none
+    end.
+
+%% The user's current room is Room and it is still the current room: record activity now.
+-spec refresh(UserJid :: binary(), Room :: binary()) -> ok | {error, changed | unavailable}.
+refresh(UserJid, Room) ->
+    call({refresh, UserJid, Room}, [ok, {error, changed}]).
+
+%% Remove rooms whose revoke succeeded from the pending list. No row: no-op.
+-spec prune_pending(UserJid :: binary(), Revoked :: [binary()]) -> ok | {error, unavailable}.
+prune_pending(UserJid, Revoked) ->
+    call({prune_pending, UserJid, Revoked}, [ok]).
+
+%% Delete the row, only if Room is still the current room and nothing is pending.
+-spec forget(UserJid :: binary(), Room :: binary()) -> ok | {error, changed | unavailable}.
+forget(UserJid, Room) ->
+    call({forget, UserJid, Room}, [ok, {error, changed}]).
+
+%% Rows idle since before CutoffMs, or with pending rooms, as {UserJid, Current}; at most Max.
+%% A caller read: never raises (the table is gone while the owner restarts: []).
+-spec expiry_candidates(CutoffMs :: integer(), Max :: pos_integer()) -> [{binary(), binary()}].
+expiry_candidates(CutoffMs, Max) when is_integer(CutoffMs), is_integer(Max), Max > 0 ->
+    MatchSpec = [
+        {
+            {'$1', '$2', '$3', '$4'},
+            [{'orelse', {'<', '$4', CutoffMs}, {'=/=', '$3', []}}],
+            [{{'$1', '$2'}}]
+        }
+    ],
+    try ets:select(?TABLE, MatchSpec, Max) of
+        {Rows, _Continuation} -> Rows;
+        '$end_of_table' -> []
+    catch
+        error:badarg -> []
+    end.
+
+-spec size() -> non_neg_integer().
+size() ->
+    rows().
+
+%% The N rows with the smallest ActiveMs, oldest first, as {UserJid, Current}.
+-spec oldest(N :: non_neg_integer()) -> [{binary(), binary()}].
+oldest(0) ->
+    [];
+oldest(N) when is_integer(N), N > 0 ->
+    try ets:select(?TABLE, [{{'$1', '$2', '_', '$4'}, [], [{{'$4', '$1', '$2'}}]}]) of
+        Rows ->
+            Sorted = lists:sort(Rows),
+            [{U, R} || {_, U, R} <- lists:sublist(Sorted, N)]
+    catch
+        error:badarg -> []
+    end.
+
 %%% Pure entry logic -----------------------------------------------------------------------
 
--spec settle_entry(entry() | none, Room :: binary()) -> {entry(), Revoke :: [binary()]}.
-settle_entry(none, Room) ->
-    {#{current => Room, pending => []}, []};
-settle_entry(#{current := Room, pending := Pending}, Room) ->
-    {#{current => Room, pending => []}, Pending};
-settle_entry(#{current := Old, pending := Pending}, Room) ->
-    {#{current => Room, pending => []}, dedupe([Old | Pending]) -- [Room]}.
+-spec settle_entry(entry() | none, Room :: binary(), NowMs :: integer()) ->
+    {entry(), Revoke :: [binary()]}.
+settle_entry(none, Room, Now) ->
+    {#{current => Room, pending => [], active_ms => Now}, []};
+settle_entry(#{current := Room, pending := Pending}, Room, Now) ->
+    {#{current => Room, pending => [], active_ms => Now}, Pending};
+settle_entry(#{current := Old, pending := Pending}, Room, Now) ->
+    {#{current => Room, pending => [], active_ms => Now}, dedupe([Old | Pending]) -- [Room]}.
 
 %% Rooms other than the current one and not already pending are appended; the newest Cap stay.
 -spec requeue_entry(entry(), [binary()], Cap :: pos_integer()) ->
@@ -158,7 +230,7 @@ handle_call({acquire, User, Pid}, From, State) ->
     guarded(fun() -> do_acquire(User, Pid, From, State) end);
 handle_call({settle, User, Room}, _From, State) ->
     guarded(fun() ->
-        {Entry, Revoke} = settle_entry(lookup(User), Room),
+        {Entry, Revoke} = settle_entry(lookup(User), Room, now_ms()),
         true = insert(User, Entry),
         {reply, {ok, Revoke}, State}
     end);
@@ -168,6 +240,12 @@ handle_call({adopt, User, Room}, _From, State) ->
     end);
 handle_call({requeue, User, Rooms}, _From, State) ->
     guarded(fun() -> {reply, do_requeue(User, Rooms), State} end);
+handle_call({refresh, User, Room}, _From, State) ->
+    guarded(fun() -> {reply, do_refresh(User, Room), State} end);
+handle_call({prune_pending, User, Revoked}, _From, State) ->
+    guarded(fun() -> {reply, do_prune(User, Revoked), State} end);
+handle_call({forget, User, Room}, _From, State) ->
+    guarded(fun() -> {reply, do_forget(User, Room), State} end);
 handle_call(_Request, _From, State) ->
     {reply, {error, unavailable}, State}.
 
@@ -234,17 +312,67 @@ rows() ->
 -spec lookup(binary()) -> entry() | none.
 lookup(User) ->
     case ets:lookup(?TABLE, User) of
-        [{User, Current, Pending}] -> #{current => Current, pending => Pending};
-        [] -> none
+        [{User, Current, Pending, ActiveMs}] ->
+            #{current => Current, pending => Pending, active_ms => ActiveMs};
+        [] ->
+            none
     end.
 
 -spec insert(binary(), entry()) -> true.
-insert(User, #{current := Current, pending := Pending}) ->
-    ets:insert(?TABLE, {User, Current, Pending}).
+insert(User, #{current := Current, pending := Pending, active_ms := ActiveMs}) ->
+    ets:insert(?TABLE, {User, Current, Pending, ActiveMs}).
+
+-spec now_ms() -> integer().
+now_ms() ->
+    erlang:monotonic_time(millisecond).
+
+%% A call to this process; Allowed are the answers passed on, anything else (or a dead
+%% process) is `unavailable`.
+-spec call(term(), [term()]) -> term().
+call(Request, Allowed) ->
+    try gen_server:call(?MODULE, Request) of
+        Reply ->
+            case lists:member(Reply, Allowed) of
+                true -> Reply;
+                false -> {error, unavailable}
+            end
+    catch
+        exit:_ -> {error, unavailable}
+    end.
+
+-spec do_refresh(binary(), binary()) -> ok | {error, changed}.
+do_refresh(User, Room) ->
+    case lookup(User) of
+        #{current := Room} = Entry ->
+            true = insert(User, Entry#{active_ms := now_ms()}),
+            ok;
+        _ ->
+            {error, changed}
+    end.
+
+-spec do_prune(binary(), [binary()]) -> ok.
+do_prune(User, Revoked) ->
+    case lookup(User) of
+        #{pending := Pending} = Entry ->
+            true = insert(User, Entry#{pending := Pending -- Revoked}),
+            ok;
+        none ->
+            ok
+    end.
+
+-spec do_forget(binary(), binary()) -> ok | {error, changed}.
+do_forget(User, Room) ->
+    case lookup(User) of
+        #{current := Room, pending := []} ->
+            true = ets:delete(?TABLE, User),
+            ok;
+        _ ->
+            {error, changed}
+    end.
 
 -spec do_adopt(binary(), binary()) -> ok | {error, exists}.
 do_adopt(User, Room) ->
-    case ets:insert_new(?TABLE, {User, Room, []}) of
+    case ets:insert_new(?TABLE, {User, Room, [], now_ms()}) of
         true -> ok;
         false -> {error, exists}
     end.

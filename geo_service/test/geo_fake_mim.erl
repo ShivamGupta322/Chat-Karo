@@ -43,7 +43,7 @@
 
 -export([start/0, stop/0, port/0, stop_listener/0, start_listener/1]).
 -export([set_mode/1, reset/0, reset_calls/0, calls/0, forget_user/1, affs/1]).
--export([put_aff/2, load_room/1, set_occupant/2, occupants/1, clear_state/0]).
+-export([put_aff/2, load_room/1, set_occupant/2, del_occupant/2, occupants/1, clear_state/0]).
 
 -export([put_secret/1, secrets/0, log_event/1, log_events/0]).
 -export([init/2]).
@@ -174,6 +174,12 @@ load_room(Room) ->
 -spec set_occupant(Room :: binary(), FullJid :: binary()) -> ok.
 set_occupant(Room, FullJid) ->
     true = ets:insert(?TABLE, {{occupant, Room, FullJid}, true}),
+    ok.
+
+%% The full JID is no longer an occupant of the room (a clean leave or a reaped ghost).
+-spec del_occupant(Room :: binary(), FullJid :: binary()) -> ok.
+del_occupant(Room, FullJid) ->
+    true = ets:delete(?TABLE, {occupant, Room, FullJid}),
     ok.
 
 %% Forget every affiliation, loaded room and occupant (not the accounts or the log).

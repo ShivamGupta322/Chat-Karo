@@ -24,8 +24,8 @@
     host = "_"
     path = "/ws-xmpp"
     # Idle timeout (ms) of the WebSocket connection (passed to cowboy as idle_timeout; 6.2.1 default 60000; reset
-    # only by data the client sends). mod_ping pings ping_interval + ping_req_timeout (60 + 32 = 92 s) after the
-    # client's last stanza and kills a silent client at ping_interval + 2 * ping_req_timeout (124 s).
+    # only by data the client sends). mod_ping pings ping_interval + ping_req_timeout (30 + 15 = 45 s) after the
+    # client's last stanza and kills a silent client at ping_interval + 2 * ping_req_timeout (60 s).
     # RULE: timeout > ping_interval + 2 * ping_req_timeout. Change them together. If this fired first it would close
     # only the socket and orphan the session (a ghost nickname until mod_ping kills it). With the 60 s default every
     # idle client was dropped before the first ping (ADR-010 amendment). Applied on container recreate.
@@ -92,10 +92,11 @@
 # XEP-0199: answer client pings and reap dead/frozen sessions (frees MUC nicks). ADR-010.
 [modules.mod_ping]
   send_pings = true
-  ping_interval = 60        # seconds after the client's last stanza; the ping follows ping_req_timeout later (92 s),
-                            # kill at ping_interval + 2 * ping_req_timeout (124 s). Keep mod_websockets timeout above that.
+  ping_interval = 30        # seconds after the client's last stanza; the ping follows ping_req_timeout later (45 s),
+                            # kill at ping_interval + 2 * ping_req_timeout (60 s). Keep mod_websockets timeout above that
+                            # (150 s). Ghost sessions are reaped in ~60 s (ADR-027).
   timeout_action = "kill"
-  ping_req_timeout = 32     # seconds to wait for the pong
+  ping_req_timeout = 15     # seconds to wait for the pong
 
 [modules.mod_muc]
   host = "muc.@HOST@"

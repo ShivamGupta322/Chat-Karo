@@ -34,6 +34,7 @@
     session_cfg/0,
     session_key/0,
     reconcile_cfg/0,
+    reconcile_key/0,
     rate_key/0
 ]).
 
@@ -66,7 +67,19 @@
     | mim_admin_password
     | xmpp_room_owner
     | room_name_secret.
--type reconcile_cfg() :: #{start_delay_ms := 0..3600000}.
+-type reconcile_key() ::
+    reconcile_start_delay_ms
+    | reconcile_sweep_interval_ms
+    | membership_expiry_ms
+    | membership_expiry_tick_ms
+    | membership_max_rows.
+-type reconcile_cfg() :: #{
+    start_delay_ms := 0..3600000,
+    sweep_interval_ms := 100..86400000,
+    expiry_ms := 1000..604800000,
+    expiry_tick_ms := 100..3600000,
+    max_rows := 100..10000000
+}.
 -type rate_key() ::
     trusted_proxies
     | rate_locate
@@ -368,15 +381,55 @@ session() ->
         }}
     end.
 
-%% Delay before geo_reconcile's first sweep (ADR-022). Integer milliseconds in 0..3600000; the
-%% default (5000) is the application env default in geo_service.app.src. Errors name the key only.
--spec reconcile() ->
-    {ok, reconcile_cfg()} | {error, {bad_config, reconcile_start_delay_ms}}.
+%% geo_reconcile's timing and the membership table cap (ADR-022, ADR-027). Integer milliseconds
+%% (rows for the cap) within the ranges below; the defaults are the application env defaults in
+%% geo_service.app.src, repeated here for a module used without the application loaded.
+%% Validation order: start delay, sweep interval, expiry window, expiry tick, max rows. Errors name
+%% the application env key only, never the value.
+%%   reconcile_start_delay_ms      0..3 600 000          5000
+%%   reconcile_sweep_interval_ms   100..86 400 000       900 000
+%%   membership_expiry_ms          1 000..604 800 000    1 800 000
+%%   membership_expiry_tick_ms     100..3 600 000        60 000
+%%   membership_max_rows           100..10 000 000       100 000
+-spec reconcile() -> {ok, reconcile_cfg()} | {error, {bad_config, reconcile_key()}}.
 reconcile() ->
-    case application:get_env(geo_service, reconcile_start_delay_ms, 5000) of
-        N when is_integer(N), N >= 0, N =< 3600000 -> {ok, #{start_delay_ms => N}};
-        _ -> {error, {bad_config, reconcile_start_delay_ms}}
+    Get = fun(Key, Default) -> application:get_env(geo_service, Key, Default) end,
+    maybe
+        {ok, Delay} ?=
+            bad_reconcile(
+                reconcile_start_delay_ms, int_in(Get(reconcile_start_delay_ms, 5000), 0, 3600000)
+            ),
+        {ok, Sweep} ?=
+            bad_reconcile(
+                reconcile_sweep_interval_ms,
+                int_in(Get(reconcile_sweep_interval_ms, 900000), 100, 86400000)
+            ),
+        {ok, Expiry} ?=
+            bad_reconcile(
+                membership_expiry_ms, int_in(Get(membership_expiry_ms, 1800000), 1000, 604800000)
+            ),
+        {ok, Tick} ?=
+            bad_reconcile(
+                membership_expiry_tick_ms,
+                int_in(Get(membership_expiry_tick_ms, 60000), 100, 3600000)
+            ),
+        {ok, MaxRows} ?=
+            bad_reconcile(
+                membership_max_rows, int_in(Get(membership_max_rows, 100000), 100, 10000000)
+            ),
+        {ok, #{
+            start_delay_ms => Delay,
+            sweep_interval_ms => Sweep,
+            expiry_ms => Expiry,
+            expiry_tick_ms => Tick,
+            max_rows => MaxRows
+        }}
     end.
+
+-spec bad_reconcile(reconcile_key(), {ok, T} | error) ->
+    {ok, T} | {error, {bad_config, reconcile_key()}}.
+bad_reconcile(_Key, {ok, _} = Ok) -> Ok;
+bad_reconcile(Key, error) -> {error, {bad_config, Key}}.
 
 %%% Rate limits (ADR-026) ----------------------------------------------------------------
 

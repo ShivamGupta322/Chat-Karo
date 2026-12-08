@@ -25,6 +25,13 @@
         {mc_worker_call_timeout, 5000},
         %% Delay before the first membership reconciliation sweep (ADR-022). Not in sys.config.src.
         {reconcile_start_delay_ms, 5000},
+        %% Membership lifecycle (ADR-027), validated by geo_config:reconcile/0; not in
+        %% sys.config.src. Periodic reconcile sweep; membership expiry window (from the last locate
+        %% or the last expiry check that found the user in the room); expiry tick; table row cap.
+        {reconcile_sweep_interval_ms, 900000},
+        {membership_expiry_ms, 1800000},
+        {membership_expiry_tick_ms, 60000},
+        {membership_max_rows, 100000},
         %% Rate limits and the impossible-jump check (ADR-026). {Capacity, MsPerToken}; validated by
         %% geo_config:rate/0. Not in sys.config.src (only trusted_proxies is, via GEO_TRUSTED_PROXIES).
         {rate_locate, {10, 5000}},

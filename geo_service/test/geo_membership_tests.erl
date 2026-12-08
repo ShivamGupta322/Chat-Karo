@@ -16,39 +16,46 @@
 %%% Pure entry logic -----------------------------------------------------------------------
 
 settle_none_test() ->
-    ?assertEqual({#{current => ?A, pending => []}, []}, geo_membership:settle_entry(none, ?A)).
+    ?assertEqual(
+        {#{current => ?A, pending => [], active_ms => 7}, []},
+        geo_membership:settle_entry(none, ?A, 7)
+    ).
 
 settle_same_room_returns_pending_keeps_current_test() ->
-    Entry = #{current => ?A, pending => [?B]},
-    ?assertEqual({#{current => ?A, pending => []}, [?B]}, geo_membership:settle_entry(Entry, ?A)).
+    Entry = #{current => ?A, pending => [?B], active_ms => 1},
+    ?assertEqual(
+        {#{current => ?A, pending => [], active_ms => 9}, [?B]},
+        geo_membership:settle_entry(Entry, ?A, 9)
+    ).
 
 settle_move_revokes_old_then_pending_test() ->
-    Entry = #{current => ?A, pending => [?B]},
+    Entry = #{current => ?A, pending => [?B], active_ms => 1},
     ?assertEqual(
-        {#{current => ?C, pending => []}, [?A, ?B]}, geo_membership:settle_entry(Entry, ?C)
+        {#{current => ?C, pending => [], active_ms => -5}, [?A, ?B]},
+        geo_membership:settle_entry(Entry, ?C, -5)
     ).
 
 settle_move_dedupes_test() ->
-    Entry = #{current => ?A, pending => [?B, ?A, ?B]},
-    {_, Revoke} = geo_membership:settle_entry(Entry, ?C),
+    Entry = #{current => ?A, pending => [?B, ?A, ?B], active_ms => 1},
+    {_, Revoke} = geo_membership:settle_entry(Entry, ?C, 2),
     ?assertEqual([?A, ?B], Revoke).
 
 settle_pending_containing_target_does_not_return_it_test() ->
-    Entry = #{current => ?A, pending => [?B, ?C]},
-    {Entry1, Revoke} = geo_membership:settle_entry(Entry, ?C),
+    Entry = #{current => ?A, pending => [?B, ?C], active_ms => 1},
+    {Entry1, Revoke} = geo_membership:settle_entry(Entry, ?C, 3),
     ?assertEqual([?A, ?B], Revoke),
-    ?assertEqual(#{current => ?C, pending => []}, Entry1).
+    ?assertEqual(#{current => ?C, pending => [], active_ms => 3}, Entry1).
 
 requeue_skips_current_and_duplicates_test() ->
-    Entry = #{current => ?A, pending => [?B]},
+    Entry = #{current => ?A, pending => [?B], active_ms => 4},
     ?assertEqual(
-        {#{current => ?A, pending => [?B, ?C]}, 0},
+        {#{current => ?A, pending => [?B, ?C], active_ms => 4}, 0},
         geo_membership:requeue_entry(Entry, [?A, ?B, ?C, ?C], 16)
     ).
 
 requeue_cap_keeps_newest_test() ->
     Rooms = [room(N) || N <- lists:seq(1, 20)],
-    Entry = #{current => ?A, pending => []},
+    Entry = #{current => ?A, pending => [], active_ms => 0},
     {#{pending := Pending}, Dropped} = geo_membership:requeue_entry(Entry, Rooms, 16),
     ?assertEqual(4, Dropped),
     ?assertEqual(lists:nthtail(4, Rooms), Pending),
@@ -56,7 +63,7 @@ requeue_cap_keeps_newest_test() ->
 
 requeue_cap_counts_existing_pending_test() ->
     Old = [room(N) || N <- lists:seq(1, 16)],
-    Entry = #{current => ?A, pending => Old},
+    Entry = #{current => ?A, pending => Old, active_ms => 0},
     {#{pending := Pending}, Dropped} = geo_membership:requeue_entry(Entry, [?B], 16),
     ?assertEqual(1, Dropped),
     ?assertEqual(tl(Old) ++ [?B], Pending).
@@ -76,6 +83,16 @@ membership_test_() ->
         fun requeue_cap_logs_one_atom_only_warning/0,
         fun adopt_without_row_records_current/0,
         fun adopt_existing_row_is_unchanged/0,
+        fun settle_and_adopt_set_active_ms/0,
+        fun refresh_only_on_matching_current/0,
+        fun forget_refuses_other_current_or_pending/0,
+        fun prune_pending_removes_only_listed/0,
+        fun expiry_candidates_stale_and_pending_never_fresh/0,
+        fun expiry_candidates_respects_max_and_negative_cutoffs/0,
+        fun oldest_orders_by_active_ms/0,
+        fun size_counts_rows/0,
+        fun reads_survive_owner_restart/0,
+        fun mutations_while_owner_down_are_unavailable/0,
         fun init_requests_a_sweep/0,
         fun format_status_has_no_user_or_room/0,
         fun crash_reports_hold_no_user_or_room/0
@@ -226,6 +243,114 @@ adopt_existing_row_is_unchanged() ->
     ?assertEqual({ok, ?A}, geo_membership:current(?U1)),
     ?assertEqual({ok, [?C]}, geo_membership:settle(?U1, ?A)).
 
+settle_and_adopt_set_active_ms() ->
+    Before = erlang:monotonic_time(millisecond),
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    ok = geo_membership:adopt(?U2, ?B),
+    After = erlang:monotonic_time(millisecond),
+    {ok, #{current := ?A, pending := [], active_ms := T1}} = geo_membership:entry(?U1),
+    {ok, #{current := ?B, pending := [], active_ms := T2}} = geo_membership:entry(?U2),
+    ?assert(T1 >= Before andalso T1 =< After),
+    ?assert(T2 >= Before andalso T2 =< After),
+    %% a settle in the same room moves the time forward and keeps the room
+    timer:sleep(5),
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    {ok, #{active_ms := T3}} = geo_membership:entry(?U1),
+    ?assert(T3 > T1),
+    %% requeue keeps it
+    ok = geo_membership:requeue(?U1, [?C]),
+    ?assertMatch({ok, #{active_ms := T3, pending := [?C]}}, geo_membership:entry(?U1)),
+    ?assertEqual({ok, ?A}, geo_membership:current(?U1)).
+
+refresh_only_on_matching_current() ->
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    {ok, #{active_ms := T1}} = geo_membership:entry(?U1),
+    timer:sleep(5),
+    ?assertEqual({error, changed}, geo_membership:refresh(?U1, ?B)),
+    ?assertMatch({ok, #{active_ms := T1}}, geo_membership:entry(?U1)),
+    ?assertEqual({error, changed}, geo_membership:refresh(?U2, ?A)),
+    ?assertEqual(ok, geo_membership:refresh(?U1, ?A)),
+    {ok, #{active_ms := T2, current := ?A}} = geo_membership:entry(?U1),
+    ?assert(T2 > T1).
+
+forget_refuses_other_current_or_pending() ->
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    ?assertEqual({error, changed}, geo_membership:forget(?U1, ?B)),
+    ok = geo_membership:requeue(?U1, [?C]),
+    ?assertEqual({error, changed}, geo_membership:forget(?U1, ?A)),
+    ?assertEqual({ok, ?A}, geo_membership:current(?U1)),
+    ok = geo_membership:prune_pending(?U1, [?C]),
+    ?assertEqual(ok, geo_membership:forget(?U1, ?A)),
+    ?assertEqual(none, geo_membership:current(?U1)),
+    ?assertEqual({error, changed}, geo_membership:forget(?U1, ?A)).
+
+prune_pending_removes_only_listed() ->
+    ?assertEqual(ok, geo_membership:prune_pending(?U1, [?A])),
+    ?assertEqual(none, geo_membership:entry(?U1)),
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    ok = geo_membership:requeue(?U1, [?B, ?C]),
+    ?assertEqual(ok, geo_membership:prune_pending(?U1, [?B, room(9)])),
+    ?assertMatch({ok, #{pending := [?C], current := ?A}}, geo_membership:entry(?U1)).
+
+expiry_candidates_stale_and_pending_never_fresh() ->
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    {ok, #{active_ms := T}} = geo_membership:entry(?U1),
+    %% idle since before T + 1: a candidate; cutoff T: active_ms < T is false, not one
+    ?assertEqual([{?U1, ?A}], geo_membership:expiry_candidates(T + 1, 10)),
+    ?assertEqual([], geo_membership:expiry_candidates(T, 10)),
+    ?assertEqual([], geo_membership:expiry_candidates(T - 1000, 10)),
+    %% pending revokes make a fresh row a candidate
+    ok = geo_membership:requeue(?U1, [?B]),
+    ?assertEqual([{?U1, ?A}], geo_membership:expiry_candidates(T - 1000, 10)).
+
+expiry_candidates_respects_max_and_negative_cutoffs() ->
+    lists:foreach(fun(N) -> {ok, []} = geo_membership:settle(user(N), ?A) end, lists:seq(1, 5)),
+    Future = erlang:monotonic_time(millisecond) + 100000,
+    ?assertEqual(3, length(geo_membership:expiry_candidates(Future, 3))),
+    ?assertEqual(5, length(geo_membership:expiry_candidates(Future, 50))),
+    %% monotonic time may be negative on the owner's clock: negative cutoffs just work
+    ?assertEqual([], geo_membership:expiry_candidates(-9000000000000000, 50)),
+    ?assertEqual(5, length(geo_membership:expiry_candidates(9000000000000000, 50))).
+
+oldest_orders_by_active_ms() ->
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    timer:sleep(3),
+    {ok, []} = geo_membership:settle(?U2, ?B),
+    timer:sleep(3),
+    {ok, []} = geo_membership:settle(user(3), ?C),
+    ?assertEqual([], geo_membership:oldest(0)),
+    ?assertEqual([{?U1, ?A}], geo_membership:oldest(1)),
+    ?assertEqual([{?U1, ?A}, {?U2, ?B}], geo_membership:oldest(2)),
+    ?assertEqual([{?U1, ?A}, {?U2, ?B}, {user(3), ?C}], geo_membership:oldest(10)),
+    %% a refresh makes the user the newest
+    ok = geo_membership:refresh(?U1, ?A),
+    ?assertEqual([{?U2, ?B}], geo_membership:oldest(1)).
+
+size_counts_rows() ->
+    ?assertEqual(0, geo_membership:size()),
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    ok = geo_membership:adopt(?U2, ?B),
+    ?assertEqual(2, geo_membership:size()),
+    ok = geo_membership:forget(?U2, ?B),
+    ?assertEqual(1, geo_membership:size()).
+
+reads_survive_owner_restart() ->
+    {ok, []} = geo_membership:settle(?U1, ?A),
+    stop(whereis(geo_membership)),
+    wait_table_gone(50),
+    ?assertEqual(none, geo_membership:entry(?U1)),
+    ?assertEqual(none, geo_membership:current(?U1)),
+    ?assertEqual([], geo_membership:expiry_candidates(9000000000000000, 10)),
+    ?assertEqual([], geo_membership:oldest(10)),
+    ?assertEqual(0, geo_membership:size()).
+
+mutations_while_owner_down_are_unavailable() ->
+    stop(whereis(geo_membership)),
+    wait_table_gone(50),
+    ?assertEqual({error, unavailable}, geo_membership:refresh(?U1, ?A)),
+    ?assertEqual({error, unavailable}, geo_membership:forget(?U1, ?A)),
+    ?assertEqual({error, unavailable}, geo_membership:prune_pending(?U1, [?A])).
+
 %% init/1 asks geo_reconcile for a sweep (the table is empty again). A dummy registered
 %% process stands in for it.
 init_requests_a_sweep() ->
@@ -295,9 +420,19 @@ owner_not_running_test() ->
     ?assertEqual({error, unavailable}, geo_membership:settle(?U1, ?A)),
     ?assertEqual({error, unavailable}, geo_membership:requeue(?U1, [?A])),
     ?assertEqual(ok, geo_membership:release(?U1)),
-    ?assertEqual(none, geo_membership:current(?U1)).
+    ?assertEqual(none, geo_membership:current(?U1)),
+    ?assertEqual({error, unavailable}, geo_membership:refresh(?U1, ?A)),
+    ?assertEqual({error, unavailable}, geo_membership:forget(?U1, ?A)),
+    ?assertEqual({error, unavailable}, geo_membership:prune_pending(?U1, [?A])),
+    ?assertEqual(none, geo_membership:entry(?U1)),
+    ?assertEqual([], geo_membership:expiry_candidates(0, 10)),
+    ?assertEqual([], geo_membership:oldest(5)),
+    ?assertEqual(0, geo_membership:size()).
 
 %%% Helpers --------------------------------------------------------------------------------
+
+user(N) ->
+    iolist_to_binary(["u", io_lib:format("~32.16.0b", [N]), "@chaterl.localhost"]).
 
 room(N) ->
     Digits = [$a + (C - $0) || C <- integer_to_list(N)],

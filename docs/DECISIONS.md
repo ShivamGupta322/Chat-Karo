@@ -1376,7 +1376,7 @@ background page, so actions were driven by in-page script), all four services he
   nearby-rooms and the owner's two own accounts; browser storage empty.
 
 ## ADR-021 — Revoke the old room's membership on move
-**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). **D5 below (the cell guard `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** **U3-A below (same identity in two tabs at different cells) now has a limit: from 4b a second tab far enough away for the time that passed gets `409 implausible_move` (ADR-026).** Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. **The restart residual is closed by ADR-022 (3f-3): see ADR-022; its U1-A overrides U2-A below for absent users at a restart.** Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
+**Status:** Accepted (Phase 3, slice 3f-2, 2026-11-24). **Amended by ADR-027 (4c): U2-A below is overridden by a 30 min expiry window.** **D5 below (the cell guard `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** **U3-A below (same identity in two tabs at different cells) now has a limit: from 4b a second tab far enough away for the time that passed gets `409 implausible_move` (ADR-026).** Resolves ADR-020 decision D3-A and its "memberships accumulate" residual. **The restart residual is closed by ADR-022 (3f-3): see ADR-022; its U1-A overrides U2-A below for absent users at a restart.** Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-018 (guarded handler), ADR-019 (keep-room window, bundle) and ADR-020 (grant, deadline, failure mapping).
 **Context:** Rooms are members-only and every successful `POST /api/locate` made the caller a `member` of the cell's room, but nothing took the membership away. A user who walked through ten cells stayed a member (and could rejoin, and read the 24 h MAM) of all ten. The product rule is "you are in the room of the cell you are in".
 
 **Decisions (user, 2026-11-24):**
@@ -1463,7 +1463,7 @@ driven by in-page script (the pane ran as a background page):**
 
 
 ## ADR-022 — Membership reconciliation on start and on load
-**Status:** Accepted (Phase 3, slice 3f-3, 2026-12-01). **D5 below (guards via `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** Closes the restart residual of ADR-021 (U1-A of 3f-2: "a restart of geo_service forgets the table"). Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-020 (restart trap, room owner, load sequence) and ADR-021 (tracker, lock, `revoke/3`, `format_status/1`).
+**Status:** Accepted (Phase 3, slice 3f-3, 2026-12-01). **Amended by ADR-027 (4c): the queue holds tagged units (rooms and expiry checks), a periodic sweep exists, timers carry a ref, a late lock grant is `busy`.** **D5 below (guards via `geo_cell:parse_room_id/1`) is now `geo_room_name:is_room_jid/2`, a format check (ADR-023 D4).** Closes the restart residual of ADR-021 (U1-A of 3f-2: "a restart of geo_service forgets the table"). Builds on ADR-016 (supervision), ADR-017 (admin client: constant documents, bodies never logged), ADR-020 (restart trap, room owner, load sequence) and ADR-021 (tracker, lock, `revoke/3`, `format_status/1`).
 **Context:** The user to room mapping of ADR-021 lives in ETS and is lost when geo_service or its `geo_membership` owner restarts. After that, a user who is a `member` of a cell room geo_service no longer knows about keeps the membership (and the 24 h MAM access, and the right to rejoin) when they move on. MongooseIM cannot answer "which rooms is this user a member of", so geo_service has to look at the rooms.
 
 **Decisions (user, 2026-12-01):**
@@ -1745,7 +1745,7 @@ WebSocket frame, console line and `role=status` change was recorded in the page,
 - Not checkable live (as planned): walking on a real device and coarse (> 1000 m) fixes; both are covered by unit tests.
 
 ## ADR-025 — Room lifecycle without per-cell processes (P4-1-A)
-**Status:** Accepted (Phase 4, written with slice 4b, 2026-12-06). Replaces the `geo_room_sup` / `geo_room` / `geo_room_registry` part of the supervision tree in ARCHITECTURE and Phase 4 item 1 of the roadmap. Cited by slices 4c and 4d. Builds on ADR-016 (supervision), ADR-021 (per-user lock) and ADR-022 (reconciler).
+**Status:** Accepted (Phase 4, written with slice 4b, 2026-12-06). **Amended by ADR-027: the expiry tick lives in `geo_reconcile`, not `geo_membership`.** Replaces the `geo_room_sup` / `geo_room` / `geo_room_registry` part of the supervision tree in ARCHITECTURE and Phase 4 item 1 of the roadmap. Cited by slices 4c and 4d. Builds on ADR-016 (supervision), ADR-021 (per-user lock) and ADR-022 (reconciler).
 **Decision (user, 2026-12-06): P4-1-A.** geo_service has no process per cell. Room lifecycle work lives in single supervised workers, and operations on one room are serialised by a room-keyed lock of the same kind as `geo_membership`'s per-user lock (built in slice 4d-1, when the first operation needs it).
 **Context:** The roadmap asked for a supervised `geo_room` gen_server per active cell (idle timeout, activity tracking, slow mode), a supervisor and a registry. Phase 3 changed the picture: every room is a MongooseIM MUC room, and MongooseIM already runs one process per room (`mod_muc_room`), which owns occupants, affiliations and destruction.
 **Reasoning:**
@@ -1859,3 +1859,87 @@ pane (in-page script; `/api/locate` timings from the Resource Timing API):**
   load (lint/build running). Each left an XMPP account with no profile (created 16:20:33 and 16:22:12, matching the two 503s), and
   geo_service logged nothing. Likely cause: the 5 s admin timeout fires, and the rollback `remove_user` runs before MongooseIM
   finishes the slow register. Raised as a follow-up.
+
+## ADR-027 — Membership lifecycle: expiry, periodic sweep and faster ghost reaping
+**Status:** Accepted (Phase 4, slice 4c, 2026-12-07). **Amends** ADR-021 (U2-A "last membership kept until the next move" is overridden by U1 below; decision 9 is done except account deletion), ADR-022 (D8: the queue now holds tagged units, a periodic sweep exists, timers carry a ref, a late lock grant is `busy`), ADR-025 (the expiry tick lives in `geo_reconcile`, not in `geo_membership`), the ADR-010 mod_ping amendment (values below). **Bounds** the ADR-023 "IQ restore" residual (does not close it). Builds on ADR-024 (no heartbeat locate: occupancy is the guard) and ADR-026 (separate table, unchanged).
+**Context:** A cell-room membership ended only at the user's next move. A user who closed the tab, switched location off or walked home stayed a `member` (and could rejoin and read the 24 h MAM) for ever, the `geo_membership` table never shrank, rooms loaded behind geo_service's back (a MongooseIM IQ restore) were only cleaned at the next restart or load, and a client that vanished without closing its socket kept a ghost session (a held nickname, an occupancy that counts as presence) for 124 s.
+
+**Decisions (user, 2026-12-07):**
+- **U1-A expiry window N = 30 min** (`membership_expiry_ms`, default 1 800 000). N runs from the last successful locate, or from the last expiry check that found the user in the room. Occupants are never expired. Overrides ADR-021 U2-A. After an expiry a reconnect is refused once (`registration-required`) and the ADR-020 recovery runs one locate and rejoins (the known one-frame "You can't open this room." flash). Rejected: B 15 min, C 2 h, D 24 h.
+- **U2-A mod_ping `ping_interval = 30`, `ping_req_timeout = 15`**: first ping 45 s after the client's last stanza, a silent client killed at 60 s (was 92 s and 124 s). Rule `mod_websockets timeout (150 s) > ping_interval + 2 x ping_req_timeout (60 s)` holds. Rejected: B keep 60/32; C 20/10 (could kill slow mobile clients).
+- **U3-A sign-up orphan accounts are out of scope.** A sign-up that times out can leave an XMPP account without a profile (found live in 4b). Separate slice 4c-2 right after 4c (sketch in the ROADMAP carry-forward).
+
+**Supervisor decisions (D1-D10):**
+1. **Rows are `{UserJid, Current, Pending, ActiveMs}`.** `ActiveMs` is `erlang:monotonic_time(millisecond)` of the owner's clock (it may be negative, so 0 never means "empty", ADR-026 fact 6). Set by `settle` (every locate), `adopt` and `refresh` (an expiry check found the user an occupant). Named `active_ms`, not "last locate", because a refresh also sets it.
+2. **The tick lives in `geo_reconcile`**, which already owns every timer and all the admin work. It reads the protected table through caller-side functions (`entry/1`, `expiry_candidates/2`, `size/0`, `oldest/1`); `geo_membership` stays map and ETS only and gains the guarded mutations `refresh/2`, `prune_pending/2` and `forget/2` (each applied only when the row still looks as the caller read it).
+3. **One queue, tagged units.** `{room, RoomJid}` and `{expire, User, Room, Cutoff}` share the FIFO, the 4096 cap, the 20 ms pacing and the backoff. Dedupe key `{room, R}` / `{expire, U, R}`, first queued wins. At most 512 expire units are added per tick.
+4. **An expire unit runs under the user's lock with the 4 s deadline.** (1) No row or `current` differs from the unit's room: `gone`, no admin call. (2) Pending revokes are retried through `geo_room_access:revoke/3` and the successful ones pruned (this closes a leak: a permanent occupant's pending rooms were only retried on a locate). (3) Not forced and `active_ms >= Cutoff`: `fresh`. (4) `listRoomUsers`: occupant -> `refresh`, `kept`; not an occupant -> revoke, then `forget`, `expired`; `room_not_found` -> `forget` without loading the room, `expired`; any other error -> `skipped` (fail safe, never revoke blind); `unavailable` -> the unit goes back to the queue front with the backoff. (5) A row is deleted only when `current` and every pending room are revoked or inert; otherwise it stays and the next tick retries (`failed`).
+5. **Unloaded rooms are not loaded to expire.** The inert membership is revoked when the room next loads: by the on-load reconcile (`load_room/3`) or, after an IQ restore, by the periodic sweep (untracked and not an occupant -> revoked).
+6. **Periodic sweep.** After a sweep finishes, the next `list` is armed `reconcile_sweep_interval_ms` later (default 900 000) unless a list timer is already armed; an on-load drain never re-arms it; `sweep_now/0` replaces the armed timer instead of stacking. Steady-state cost: one `listRooms`, one `listRoomAffiliations` per loaded cell room and one `listRoomUsers` per untracked member.
+7. **Hard cap `membership_max_rows`** (default 100 000). Inserts are never refused (a locate must not fail because of bookkeeping). Each tick, if `size > max`, the oldest `min(size - max, 512)` rows by `active_ms` are queued first as forced units (`Cutoff = force`: the window is skipped, the occupancy guard is not), and the window query gets the rest of the 512. One `membership_table_full` warning (`rows`, `max_rows`, integers) per tick while over. Occupants cannot be evicted (bounded by MongooseIM `max_connections`).
+8. **3f-3 carry-forwards fixed.** (a) Timer messages are `{timer, Kind, Tag}` with a fresh tag per armed timer; a message whose tag is no longer current (the timer was re-armed after the message was sent) is ignored. (b) A lock granted with less than 250 ms of the unit deadline left is `busy`, not `retry`: no admin call, no backoff, no false `reconcile_deferred`.
+9. **"Revoke before removeUser" recorded, not built.** Any future account deletion revokes `current` and `pending` under the user's lock, `forget`s, then calls `removeUser` (`removeUser` keeps MUC affiliations, ADR-021 fact 7). Backstop: a forgotten revoke heals at the next periodic sweep. The sign-up rollback `removeUser` is exempt (that user was never located and has no memberships).
+10. **Ops hook `geo_reconcile:expire_now(WindowMs)`**: queues expire units with `Cutoff = now - WindowMs`, drains, answers with the expiry counts (counts only). Same pattern as `sweep_now/0`.
+
+**Configuration** (application env, defaults in `geo_service.app.src`, validated by `geo_config:reconcile/0`, errors `{bad_config, Key}` that never print the value; not in `sys.config.src` or `.env`, the ADR-026 convention):
+
+| App env key | Range | Default |
+|---|---|---|
+| `reconcile_start_delay_ms` | 0..3 600 000 | 5000 |
+| `reconcile_sweep_interval_ms` | 100..86 400 000 | 900 000 |
+| `membership_expiry_ms` | 1 000..604 800 000 | 1 800 000 |
+| `membership_expiry_tick_ms` | 100..3 600 000 | 60 000 |
+| `membership_max_rows` | 100..10 000 000 | 100 000 |
+
+**Verified facts (MongooseIM 6.2.1, release source):**
+1. `mod_ping`: `ping_interval` and `ping_req_timeout` are positive integers in seconds. `user_send_packet` re-arms the `{timeout, ping}` timer to `ping_interval` on every client packet (pongs included). When it fires the handler waits `ping_req_timeout`, sends the ping, waits `ping_req_timeout` again, then kills. With 30/15 the first ping goes out 45 s after the client's last stanza and a silent client is killed at 60 s; a live client's pong re-arms the cycle every 45 s. The options are read at module start: apply with a container recreate (ADR-010 amendment procedure).
+2. Established earlier (ADR-021/022): `listRoomUsers` answers `room_not_found` for an unloaded room (which has no occupants); NONE for a non-occupant member sends no presence (no 321); `removeUser` keeps MUC affiliations.
+
+**Privacy:** the table holds user-to-room links and a monotonic time, no cell and no coordinate. A membership ends at most N + one tick (60 s) + ghost reaping (60 s) + queue delay after the last session leaves (about 32 min with U1-A). The reconciler's state, units and messages now hold user and room pairs: `format_status/1` still reduces its state to `queued`, `attempt` and `sweeping`, the callbacks are guarded to bare exits, a unit exception logs its class only. New events carry atoms and integers only: `membership_expiry_done` (notice, when a drain ends and any of expired, kept, failed, busy, skipped is above 0; all seven counters) and `membership_table_full` (warning). Tests scan every captured event and `sys:get_status/1` for JIDs, `r_` + 26 base32 and the MUC domain.
+
+**Residuals:**
+- Occupancy race: a user who rejoins between the occupancy read and `set_none` sees "removed" and is recovered by the ADR-020 path (one locate).
+- An inert membership in a room that is never loaded again stays in Postgres until the room janitor (4d-1).
+- A revoke that fails permanently is retried every tick (one `room_revoke_failed` per minute). More than 512 permanently failing rows could crowd healthy candidates out of a tick's window query (the table scan returns rows in table order); unlikely. 4d-1 must drop such rooms from the tracker: after an idle `deleteRoom`, load-to-revoke would recreate the room.
+- `listRooms` costs N+1 SQL queries every 15 min (MongooseIM), bounded by the janitor.
+- The periodic re-arm and the `expire_now/1` / `sweep_now/0` replies and `membership_expiry_done` happen only when the queue drains (`finish/1`). A drain longer than a tick postpones all of them until the backlog clears.
+- `oldest/1` copies the whole table on every tick while the table is over the cap.
+- D4(2)/D5: "not loaded to expire" applies to `current` only. Pending retries go through `revoke/3`, which loads an unloaded room on every tick while a pending revoke stays.
+- Restart order does not matter for correctness (the startup reconcile, the on-load hook and the periodic sweep cover every case). Restart MongooseIM first and wait until it is healthy only to reproduce the IQ-restore bypass; `docker compose restart a b` does not guarantee order.
+- `request_sweep/0` pulls an armed periodic timer forward to the start delay whatever the backoff `attempt` is (it is shared with unit backoff); if MongooseIM is down the sweep defers with its own backoff.
+- An idle open tab keeps its membership indefinitely, by design (occupancy is the guard, ADR-024).
+- geo_service sees no leave events: a user who leaves is noticed at the next tick after the window, not at once.
+- The IQ-restore residual (ADR-023) is bounded to one sweep interval plus the drain time, not closed.
+
+**Consequences:** `geo_membership` (4-tuple rows, six new exports), `geo_reconcile` (tagged queue, tick, expire units, periodic sweep, `expire_now/1`, `expire_precheck/3`, `expire_verdict/1`), `geo_config:reconcile/0` (five keys), `geo_service_sup` (passes them), `geo_service.app.src` (four new defaults), `mongooseim.toml.tmpl` (mod_ping 30/15). No web change. New dependency: none. Proposed CLAUDE.md additions (user-owned): the command `docker compose exec -T geo_service /opt/geo_service/bin/geo_service eval 'geo_reconcile:expire_now(0).'`; the rule "`removeUser` keeps MUC affiliations: revoke `current` and `pending` under the user's lock before deleting an account"; the rule "memberships end N after the last activity; never add a path that grants membership without `geo_membership:settle/2` or `adopt/2`".
+
+### Live evidence (4c)
+**2026-12-07, rebuilt geo_service image, `docker compose up -d --force-recreate mongooseim geo_service` (rendered config shows
+`ping_interval = 30`, `ping_req_timeout = 15`), dev seed re-run, four services healthy. Driven from a scratchpad Node script over the
+API and raw XMPP WebSocket (credentials in scratchpad files, never printed); memberships read with `mongooseimctl muc
+listRoomAffiliations` / `listRoomUsers` and `muc_room_aff` row counts per test localpart, reported as counts only; expiry run with
+`geo_reconcile:expire_now(0)` via `eval`:**
+- L1 mod_ping: a client that answers pings and sends nothing else got server pings at 45.0 s and 90.0 s after its last stanza (idle
+  45.0 s each time); a client that ignores pings got one ping at 45.0 s and was closed at **60.0 s**.
+- L2 non-occupant expiry: X located A, never joined (member 1, occupant 0, 1 row) → `expire_now(0)` = `expired 1` → member 0, 0
+  rows; X's join → `registration-required`; X located A again (200) → join succeeded (recovery path).
+- L3 occupant kept: Y located A, joined and stayed connected (member 1, occupant 1) → `expire_now(0)` = `kept 1` (plus `expired 1`
+  for X, who had left) → Y still member and occupant; Y received no 321 or 307 over the 40 s stay.
+- L4 clean leave: Y sent unavailable and closed (occupant 0, still member) → `expire_now(0)` = `expired 1` → member 0, 0 rows.
+- L5 ghost: Z located A, joined, then the process exited with no `</close>` and no WebSocket close. Immediately `expire_now(0)` =
+  `kept 1` (the ghost is an occupant); polling `listRoomUsers` every ~3 s: ghost gone at **+62 s** after Z's last stanza; then
+  `expire_now(0)` = `expired 1` → member 0, 0 rows.
+- L6 pending and forced paths: CT/EUnit only (as planned).
+- L7 IQ restore + periodic sweep. First attempt invalid as a test of the bypass: `docker compose restart mongooseim geo_service`
+  restarted geo_service first (18:02:43) and MongooseIM 9 s later, so geo_service's startup reconcile still saw room A loaded on the
+  old MongooseIM and revoked V at once (`rooms: 1, members: 1, revoked: 1`; correct behaviour, wrong scenario). Redone with ordered
+  restarts: V located A (member, 1 row) → `restart mongooseim`, healthy → `restart geo_service`, healthy → startup `reconcile_done`
+  at 18:04:41 (`rooms: 0`; V untracked, room unloaded, V's row still stored) → a fresh test identity (not alice; `.env` never read)
+  sent disco#info to the room → result, room loaded behind geo_service's back, V listed as member again → with no manual sweep, the
+  next `reconcile_done` at **18:19:41.5** (15 min 0.4 s later): `rooms: 1, members: 1, revoked: 1`; V member 0, 0 rows.
+- L8 logs (248 lines since the container was created): **0** hits for `r_` + 26 base32, `REDACTED:room`, `muc.chaterl`, `u4pruy`,
+  `57.64`, `10.40`, `eyJ`, `xp1_`; the five test localparts appear only in `session_created`. Every `membership_expiry_done` and
+  `reconcile_done` line holds integers only. `sys:get_status(geo_reconcile)` → `#{attempt => 0, queued => 0, sweeping => false}`;
+  `sys:get_status(geo_membership)` → `#{rows => 0, locks => 0}`. MongooseIM `muc_admin_query`: 0.
+- L9 cleanup: 5 test identities removed with their profiles; the test room loaded through the owner and deleted; Mongo `rooms`
+  empty; `muc_rooms` = the lobby, `muc_room_aff` = 3 lobby rows; XMPP users = alice, bob, nearby-rooms and the owner's two accounts.

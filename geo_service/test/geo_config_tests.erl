@@ -699,34 +699,84 @@ sample_secret(N) ->
 
 %%% reconcile() -----------------------------------------------------------------------------
 
+-define(RECONCILE_DEFAULTS, #{
+    start_delay_ms => 5000,
+    sweep_interval_ms => 900000,
+    expiry_ms => 1800000,
+    expiry_tick_ms => 60000,
+    max_rows => 100000
+}).
+%% {map key, application env key, min, max}
+-define(RECONCILE_KEYS, [
+    {start_delay_ms, reconcile_start_delay_ms, 0, 3600000},
+    {sweep_interval_ms, reconcile_sweep_interval_ms, 100, 86400000},
+    {expiry_ms, membership_expiry_ms, 1000, 604800000},
+    {expiry_tick_ms, membership_expiry_tick_ms, 100, 3600000},
+    {max_rows, membership_max_rows, 100, 10000000}
+]).
+
 reconcile_test_() ->
     {foreach, fun save_reconcile_env/0, fun restore_env/1, [
         fun(_) ->
-            unset(reconcile_start_delay_ms),
-            ?_assertEqual({ok, #{start_delay_ms => 5000}}, geo_config:reconcile())
+            [unset(Env) || {_, Env, _, _} <- ?RECONCILE_KEYS],
+            ?_assertEqual({ok, ?RECONCILE_DEFAULTS}, geo_config:reconcile())
+        end,
+        %% the application defaults (geo_service.app.src) agree with the module's
+        fun(_) ->
+            _ = application:load(geo_service),
+            {ok, Env} = application:get_key(geo_service, env),
+            ?_assertEqual(
+                [
+                    {EnvKey, maps:get(Key, ?RECONCILE_DEFAULTS)}
+                 || {Key, EnvKey, _, _} <- ?RECONCILE_KEYS
+                ],
+                [{EnvKey, proplists:get_value(EnvKey, Env)} || {_, EnvKey, _, _} <- ?RECONCILE_KEYS]
+            )
         end
         | [
             fun(_) ->
-                set(reconcile_start_delay_ms, Value),
-                ?_assertEqual({ok, #{start_delay_ms => Value}}, geo_config:reconcile())
+                set(Env, Value),
+                ?_assertEqual(
+                    {ok, maps:put(Key, Value, ?RECONCILE_DEFAULTS)}, geo_config:reconcile()
+                )
             end
-         || Value <- [0, 100, 5000, 3600000]
+         || {Key, Env, Min, Max} <- ?RECONCILE_KEYS, Value <- [Min, Max]
         ] ++
             [
                 fun(_) ->
-                    set(reconcile_start_delay_ms, Value),
+                    set(Env, Value),
                     Result = geo_config:reconcile(),
                     [
-                        ?_assertEqual({error, {bad_config, reconcile_start_delay_ms}}, Result),
+                        ?_assertEqual({error, {bad_config, Env}}, Result),
                         ?_assertEqual(nomatch, string:find(printed(Result), "sentinel"))
                     ]
                 end
-             || Value <- [-1, 3600001, "5000", <<"5000">>, 5.0, sentinel, "sentinel", undefined]
+             || {_Key, Env, Min, Max} <- ?RECONCILE_KEYS,
+                Value <- [
+                    Min - 1,
+                    Max + 1,
+                    "5000",
+                    <<"5000">>,
+                    5.0,
+                    sentinel,
+                    "sentinel",
+                    undefined
+                ]
+            ] ++
+            [
+                %% the first bad key in validation order is the one reported
+                fun(_) ->
+                    set(membership_expiry_ms, 1),
+                    set(membership_max_rows, 1),
+                    ?_assertEqual(
+                        {error, {bad_config, membership_expiry_ms}}, geo_config:reconcile()
+                    )
+                end
             ]
     ]}.
 
 save_reconcile_env() ->
-    [{K, application:get_env(geo_service, K)} || K <- [reconcile_start_delay_ms]].
+    [{K, application:get_env(geo_service, K)} || {_, K, _, _} <- ?RECONCILE_KEYS].
 
 %%% rate() ----------------------------------------------------------------------------------
 
