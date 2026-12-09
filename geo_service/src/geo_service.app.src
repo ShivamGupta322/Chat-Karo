@@ -9,7 +9,8 @@
         mc_pool_sup,
         geo_rate,
         geo_membership,
-        geo_reconcile
+        geo_reconcile,
+        geo_account_cleanup
     ]},
     {mod, {geo_service_app, []}},
     {applications, [
@@ -32,6 +33,9 @@
         {membership_expiry_ms, 1800000},
         {membership_expiry_tick_ms, 60000},
         {membership_max_rows, 100000},
+        %% Sign-up orphan cleanup (ADR-027, slice 4c-2): intervals between the delayed removeUser
+        %% attempts; validated by geo_config:account_cleanup/0. Not in sys.config.src.
+        {account_cleanup_delays_ms, [30000, 90000]},
         %% Rate limits and the impossible-jump check (ADR-026). {Capacity, MsPerToken}; validated by
         %% geo_config:rate/0. Not in sys.config.src (only trusted_proxies is, via GEO_TRUSTED_PROXIES).
         {rate_locate, {10, 5000}},

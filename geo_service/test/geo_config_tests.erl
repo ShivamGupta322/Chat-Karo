@@ -938,3 +938,55 @@ rate_trusted_proxies_test_() ->
 
 save_rate_env() ->
     [{K, application:get_env(geo_service, K)} || K <- ?RATE_KEYS].
+
+%%% account_cleanup() (slice 4c-2) ----------------------------------------------------------
+
+account_cleanup_test_() ->
+    Bad = {error, {bad_config, account_cleanup_delays_ms}},
+    {foreach,
+        fun() ->
+            [
+                {account_cleanup_delays_ms,
+                    application:get_env(geo_service, account_cleanup_delays_ms)}
+            ]
+        end,
+        fun restore_env/1,
+        [
+            fun(_) ->
+                unset(account_cleanup_delays_ms),
+                ?_assertEqual({ok, [30000, 90000]}, geo_config:account_cleanup())
+            end,
+            fun(_) ->
+                set(account_cleanup_delays_ms, [100, 3600000]),
+                ?_assertEqual({ok, [100, 3600000]}, geo_config:account_cleanup())
+            end,
+            fun(_) ->
+                set(account_cleanup_delays_ms, [1, 2, 3, 4, 5]),
+                ?_assertEqual(Bad, geo_config:account_cleanup())
+            end,
+            fun(_) ->
+                set(account_cleanup_delays_ms, [200, 200, 200, 200, 200]),
+                ?_assertEqual({ok, [200, 200, 200, 200, 200]}, geo_config:account_cleanup())
+            end
+        ] ++
+            [
+                fun(_) ->
+                    set(account_cleanup_delays_ms, V),
+                    ?_assertEqual(Bad, geo_config:account_cleanup())
+                end
+             || V <- [
+                    [],
+                    [99],
+                    [3600001],
+                    [200, 200, 200, 200, 200, 200],
+                    30000,
+                    "30000",
+                    [1.5],
+                    undefined
+                ]
+            ]}.
+
+account_cleanup_default_matches_the_app_file_test() ->
+    {ok, [{application, geo_service, Props}]} = file:consult(app_src()),
+    Env = proplists:get_value(env, Props),
+    ?assertEqual([30000, 90000], proplists:get_value(account_cleanup_delays_ms, Env)).

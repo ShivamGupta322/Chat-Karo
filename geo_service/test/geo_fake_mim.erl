@@ -42,7 +42,7 @@
 -behaviour(cowboy_handler).
 
 -export([start/0, stop/0, port/0, stop_listener/0, start_listener/1]).
--export([set_mode/1, reset/0, reset_calls/0, calls/0, forget_user/1, affs/1]).
+-export([set_mode/1, reset/0, reset_calls/0, calls/0, forget_user/1, affs/1, account_count/0]).
 -export([put_aff/2, load_room/1, set_occupant/2, del_occupant/2, occupants/1, clear_state/0]).
 
 -export([put_secret/1, secrets/0, log_event/1, log_events/0]).
@@ -223,6 +223,11 @@ log_event(Event) ->
 log_events() ->
     [Event || {{log, _}, Event} <- ets:tab2list(?TABLE)].
 
+%% Accounts registered and not removed (slice 4c-2).
+-spec account_count() -> non_neg_integer().
+account_count() ->
+    length([K || {{pw, _} = K, _} <- ets:tab2list(?TABLE)]).
+
 %%% Handler --------------------------------------------------------------------------------
 
 -spec init(cowboy_req:req(), term()) -> {ok, cowboy_req:req(), term()}.
@@ -362,7 +367,19 @@ respond(_Mode, exit, _Vars, Req) ->
     reply(200, muc_data(<<"exitRoom">>, <<"Exit room request sent">>), Req);
 respond(exists, register, _Vars, Req) ->
     reply(200, gql_error(<<"exists">>), Req);
-respond(slow, register, Vars, Req) ->
+respond(
+    slow,
+    register,
+    #{<<"username">> := User, <<"domain">> := Domain, <<"password">> := Pw} = Vars,
+    Req
+) ->
+    %% Like MongooseIM, the registration commits even if the client gave up waiting (the handler
+    %% process dies when the client closes the connection, so the commit runs on its own).
+    Jid = jid(User, Domain),
+    _ = spawn(fun() ->
+        timer:sleep(?SLOW_MS),
+        ets:insert(?TABLE, {{pw, Jid}, Pw})
+    end),
     timer:sleep(?SLOW_MS),
     respond(ok, register, Vars, Req);
 respond(slow_check, check, Vars, Req) ->
@@ -394,12 +411,20 @@ respond(
         },
         Req
     );
+%% Like MongooseIM: removing an account that does not exist (yet) is an error (code not_allowed,
+%% which geo_xmpp_admin maps to not_found). Slice 4c-2 depends on this to model the race between a
+%% slow register and the rollback removal.
 respond(_Mode, remove, #{<<"user">> := Jid}, Req) ->
-    reply(
-        200,
-        #{<<"data">> => #{<<"account">> => #{<<"removeUser">> => #{<<"jid">> => Jid}}}},
-        Req
-    );
+    case ets:take(?TABLE, {pw, Jid}) of
+        [_] ->
+            reply(
+                200,
+                #{<<"data">> => #{<<"account">> => #{<<"removeUser">> => #{<<"jid">> => Jid}}}},
+                Req
+            );
+        [] ->
+            reply(200, gql_error(<<"not_allowed">>), Req)
+    end;
 respond(_Mode, _Op, _Vars, Req) ->
     cowboy_req:reply(400, #{}, <<"unexpected">>, Req).
 

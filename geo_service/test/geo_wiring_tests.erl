@@ -66,7 +66,8 @@ supervisor_passes_the_reconcile_keys_test() ->
         mongo => #{},
         session => session_cfg(),
         reconcile => Reconcile,
-        rate => #{}
+        rate => #{},
+        cleanup_delays_ms => [30000, 90000]
     }),
     [#{start := {geo_reconcile, start_link, [Cfg]}}] =
         [C || #{id := geo_reconcile} = C <- Children],
@@ -83,4 +84,27 @@ supervisor_passes_the_reconcile_keys_test() ->
             room_owner := <<"nearby-rooms">>
         },
         Cfg
+    ).
+
+%% The supervisor hands the admin client, the domain and the delays to geo_account_cleanup
+%% (slice 4c-2).
+supervisor_passes_the_cleanup_cfg_test() ->
+    {ok, {_Flags, Children}} = geo_service_sup:init(#{
+        listen => #{ip => {127, 0, 0, 1}, port => 0},
+        mongo => #{},
+        session => session_cfg(),
+        reconcile => #{
+            start_delay_ms => 1,
+            sweep_interval_ms => 100,
+            expiry_ms => 1000,
+            expiry_tick_ms => 100,
+            max_rows => 100
+        },
+        rate => #{},
+        cleanup_delays_ms => [111, 222]
+    }),
+    [#{start := {geo_account_cleanup, start_link, [Cfg]}, restart := permanent}] =
+        [C || #{id := geo_account_cleanup} = C <- Children],
+    ?assertMatch(
+        #{xmpp_domain := <<"chaterl.localhost">>, delays_ms := [111, 222], admin := #{}}, Cfg
     ).

@@ -8,9 +8,12 @@
 %% success), so a best-effort removeUser runs, EXCEPT after "exists" (that account is somebody
 %% else's and is never removed) and after a 401 (refused before it ran). Both steps ignore
 %% their result; a profile that could not be deleted expires through the expiresAt_ttl index.
-%% If MongooseIM hangs or is slow, a late registration can commit after we gave up, leaving an
-%% orphan account (no profile, unknown password): accepted, reconciled later (ADR-017). A
-%% refused connection runs nothing and leaves no orphan.
+%% The admin client cannot tell a refused connection from a timeout (both are `unavailable`), so
+%% both run the removal. If MongooseIM is slow, the registration can commit after that removal ran
+%% and found nothing, leaving an orphan account (no profile, unknown password). So whenever the
+%% immediate removal did not remove anything, the localpart is handed to geo_account_cleanup, which
+%% retries removeUser later (ADR-027, slice 4c-2). Every register rollback logs `session_rollback`
+%% with `step => register`, the register reason and the removal result (atoms only).
 %%
 %% renew/3 (ADR-019) swaps a returning device's {jid, xmpp_password} for a fresh JWT. The order
 %% matters: the shape check and the ACTIVE profile come first, so junk and deleted accounts
@@ -159,8 +162,15 @@ register(Nick, Localpart, Password, #{xmpp_domain := Domain, admin := Admin} = C
             _ = geo_store:delete_profile(Localpart),
             {error, internal};
         {error, Reason} ->
-            _ = geo_xmpp_admin:remove_user(Admin, Domain, Localpart),
+            Removed = geo_xmpp_admin:remove_user(Admin, Domain, Localpart),
             _ = geo_store:delete_profile(Localpart),
+            ok = schedule_cleanup(Removed, Localpart),
+            logger:warning(#{
+                event => session_rollback,
+                step => register,
+                reason => Reason,
+                remove => remove_result(Removed)
+            }),
             case Reason of
                 unavailable -> {error, unavailable};
                 _ -> {error, internal}
@@ -187,3 +197,12 @@ activate(Nick, Localpart, Password, #{jwt_secret := Secret, xmpp_domain := Domai
             logger:warning(#{event => session_rollback, localpart => Localpart, step => activate}),
             {error, unavailable}
     end.
+
+%% A removal that removed the account needs no follow-up; anything else may leave a late orphan.
+-spec schedule_cleanup(ok | {error, atom()}, binary()) -> ok.
+schedule_cleanup(ok, _Localpart) -> ok;
+schedule_cleanup(_, Localpart) -> geo_account_cleanup:schedule(Localpart).
+
+-spec remove_result(ok | {error, atom()}) -> atom().
+remove_result(ok) -> removed;
+remove_result({error, Reason}) -> Reason.

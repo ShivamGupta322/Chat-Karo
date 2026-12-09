@@ -48,6 +48,8 @@
     xff_used_behind_a_trusted_proxy/1,
     xff_garbage_stops_at_the_proxy/1,
     rate_summary_holds_counts_only/1,
+    slow_register_orphan_is_removed_later/1,
+    outage_rollback_finds_no_account/1,
     logs_contain_no_secrets/1
 ]).
 %% logger handler callback
@@ -86,6 +88,7 @@ all() ->
         session_crash_is_sanitised,
         {group, mongo_down},
         {group, rate},
+        {group, orphan},
         logs_contain_no_secrets
     ].
 
@@ -101,6 +104,11 @@ groups() ->
             xff_used_behind_a_trusted_proxy,
             xff_garbage_stops_at_the_proxy,
             rate_summary_holds_counts_only
+        ]},
+        %% Delayed removal of sign-up orphan accounts (ADR-027, slice 4c-2).
+        {orphan, [], [
+            slow_register_orphan_is_removed_later,
+            outage_rollback_finds_no_account
         ]}
     ].
 
@@ -164,9 +172,16 @@ init_per_group(rate, Config) ->
         {rate_session, {3, 60000}}, {rate_renew, {2, 60000}}
     ]),
     wait_ready(15000),
+    Config;
+init_per_group(orphan, Config) ->
+    %% First retry 3 s after the rollback (the fake's slow register commits 2 s after the 5 s client
+    %% timeout), then 0.3 s more.
+    application:stop(geo_service),
+    start_app(hosts(), ?config(fake_port, Config), [{account_cleanup_delays_ms, [3000, 300]}]),
+    wait_ready(15000),
     Config.
 
-end_per_group(Group, Config) when Group =:= mongo_down; Group =:= rate ->
+end_per_group(Group, Config) when Group =:= mongo_down; Group =:= rate; Group =:= orphan ->
     application:stop(geo_service),
     start_app(hosts(), ?config(fake_port, Config)),
     wait_ready(15000),
@@ -403,6 +418,76 @@ xmpp_exists_500_no_remove(Config) ->
     0 = count_all_profiles(),
     %% Never remove an account that already existed.
     [register] = [Op || #{op := Op} <- geo_fake_mim:calls()].
+
+%% A register slower than the client timeout: the rollback removal runs first and finds nothing,
+%% the late registration commits, and the delayed removal deletes the orphan (slice 4c-2).
+slow_register_orphan_is_removed_later(Config) ->
+    %% The fake keeps accounts of earlier cases: compare with the count at the start.
+    N0 = geo_fake_mim:account_count(),
+    geo_fake_mim:set_mode(slow),
+    {503, _, _} = post_json(#{<<"nickname">> => nick(Config, "Orphan")}),
+    0 = count_all_profiles(),
+    %% The late registration commits about 2 s after the 503: an orphan account exists.
+    ok = wait_until(fun() -> geo_fake_mim:account_count() =:= N0 + 1 end, 4000),
+    geo_fake_mim:set_mode(ok),
+    %% The delayed attempt removes it.
+    ok = wait_until(fun() -> geo_fake_mim:account_count() =:= N0 end, 6000),
+    [register, remove, remove] = [Op || #{op := Op} <- geo_fake_mim:calls()],
+    Events = reports_since(Config),
+    [#{step := register, reason := unavailable, remove := not_found}] =
+        [R || #{event := session_rollback} = R <- Events],
+    ok = wait_until(
+        fun() ->
+            [removed] =:=
+                [Res || #{event := account_cleanup, result := Res} <- reports_since(Config)]
+        end,
+        2000
+    ),
+    no_identifiers(Config).
+
+%% An outage: the rollback removal fails too, nothing was ever registered, and both delayed
+%% attempts find no account ("absent").
+outage_rollback_finds_no_account(Config) ->
+    N0 = geo_fake_mim:account_count(),
+    geo_fake_mim:set_mode(http503),
+    {503, _, _} = post_json(#{<<"nickname">> => nick(Config, "Outage")}),
+    geo_fake_mim:set_mode(ok),
+    [#{step := register, reason := unavailable, remove := unavailable}] =
+        [R || #{event := session_rollback} = R <- reports_since(Config)],
+    ok = wait_until(
+        fun() ->
+            [absent] =:=
+                [Res || #{event := account_cleanup, result := Res} <- reports_since(Config)]
+        end,
+        6000
+    ),
+    [register, remove, remove, remove] = [Op || #{op := Op} <- geo_fake_mim:calls()],
+    N0 = geo_fake_mim:account_count(),
+    no_identifiers(Config).
+
+reports_since(Config) ->
+    Events = lists:nthtail(?config(log_mark, Config), geo_fake_mim:log_events()),
+    [R || #{msg := {report, R}} <- Events].
+
+%% Neither event names the account.
+no_identifiers(Config) ->
+    Text = lists:flatten(io_lib:format("~p", [reports_since(Config)])),
+    nomatch = re:run(Text, "u[0-9a-f]{32}"),
+    ok.
+
+wait_until(Fun, Timeout) when Timeout =< 0 ->
+    case Fun() of
+        true -> ok;
+        false -> timeout
+    end;
+wait_until(Fun, Timeout) ->
+    case Fun() of
+        true ->
+            ok;
+        false ->
+            timer:sleep(100),
+            wait_until(Fun, Timeout - 100)
+    end.
 
 mongo_unavailable_503(Config) ->
     {503, H, B} = post_json(#{<<"nickname">> => nick(Config, "NoMongo")}),
@@ -860,6 +945,9 @@ start_app(Hosts, FakePort, Extra) ->
         {mim_admin_password, ?ADMIN_PASSWORD},
         %% No reconciliation sweep during this suite (ADR-022).
         {reconcile_start_delay_ms, 3600000},
+        %% No delayed orphan removal outside the orphan group: it would add remove calls to the
+        %% fake's log during later cases.
+        {account_cleanup_delays_ms, [3600000]},
         {rate_locate, {1000000, 1}},
         {rate_session, {1000000, 1}},
         {rate_renew, {1000000, 1}},

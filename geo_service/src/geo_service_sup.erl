@@ -9,7 +9,8 @@
     mongo := geo_config:mongo(),
     session := geo_config:session_cfg(),
     reconcile := geo_config:reconcile_cfg(),
-    rate := geo_rate:cfg()
+    rate := geo_rate:cfg(),
+    cleanup_delays_ms := [pos_integer(), ...]
 }.
 
 -spec start_link(args()) -> supervisor:startlink_ret().
@@ -18,7 +19,12 @@ start_link(Args) ->
 
 -spec init(args()) -> {ok, {supervisor:sup_flags(), [supervisor:child_spec()]}}.
 init(#{
-    listen := Listen, mongo := Mongo, session := Session, reconcile := Reconcile, rate := Rate
+    listen := Listen,
+    mongo := Mongo,
+    session := Session,
+    reconcile := Reconcile,
+    rate := Rate,
+    cleanup_delays_ms := CleanupDelays
 }) ->
     SupFlags = #{strategy => one_for_one, intensity => 5, period => 10},
     %% No per-cell processes (ADR-025): the other children from docs/ARCHITECTURE.md (the room
@@ -62,6 +68,15 @@ init(#{
             shutdown => 5000,
             type => worker
         },
+        %% Delayed removal of sign-up orphan accounts (ADR-027, slice 4c-2): geo_session hands it a
+        %% localpart when a failed registration's immediate rollback removed nothing. Before geo_http.
+        #{
+            id => geo_account_cleanup,
+            start => {geo_account_cleanup, start_link, [cleanup_cfg(Session, CleanupDelays)]},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker
+        },
         geo_http:child_spec(Listen, Session)
     ],
     {ok, {SupFlags, Children}}.
@@ -88,3 +103,7 @@ reconcile_cfg(
         expiry_tick_ms => Tick,
         max_rows => MaxRows
     }.
+
+-spec cleanup_cfg(geo_config:session_cfg(), [pos_integer(), ...]) -> geo_account_cleanup:cfg().
+cleanup_cfg(#{admin := Admin, xmpp_domain := Domain}, Delays) ->
+    #{admin => Admin, xmpp_domain => Domain, delays_ms => Delays}.

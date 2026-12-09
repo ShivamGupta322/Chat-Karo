@@ -24,7 +24,7 @@
     parse_admin_user/1,
     parse_admin_password/1
 ]).
--export([reconcile/0]).
+-export([reconcile/0, account_cleanup/0]).
 -export([rate/0, parse_trusted_proxies/1]).
 -export_type([
     listen/0,
@@ -430,6 +430,23 @@ reconcile() ->
     {ok, T} | {error, {bad_config, reconcile_key()}}.
 bad_reconcile(_Key, {ok, _} = Ok) -> Ok;
 bad_reconcile(Key, error) -> {error, {bad_config, Key}}.
+
+%%% Sign-up orphan cleanup (ADR-027, slice 4c-2) ---------------------------------------
+
+%% Intervals between the delayed removeUser attempts for a possibly orphaned sign-up account
+%% (geo_account_cleanup). 1..5 integers of 100..3 600 000 ms; default 30 s, then 90 s more.
+-spec account_cleanup() ->
+    {ok, [pos_integer(), ...]} | {error, {bad_config, account_cleanup_delays_ms}}.
+account_cleanup() ->
+    case application:get_env(geo_service, account_cleanup_delays_ms, [30000, 90000]) of
+        [_ | _] = Delays when length(Delays) =< 5 ->
+            case lists:all(fun(D) -> int_in(D, 100, 3600000) =/= error end, Delays) of
+                true -> {ok, Delays};
+                false -> {error, {bad_config, account_cleanup_delays_ms}}
+            end;
+        _ ->
+            {error, {bad_config, account_cleanup_delays_ms}}
+    end.
 
 %%% Rate limits (ADR-026) ----------------------------------------------------------------
 

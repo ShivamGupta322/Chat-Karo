@@ -145,7 +145,7 @@ Carry-forward from 4a (ADR-024):
   button is only shown when `moved` is true.
 
 Carry-forward from 4b (ADR-026):
-- Sign-up orphan accounts (pre-existing, seen live under CPU load): when `register_user` hits the 5 s admin timeout, geo_service
+- ~~Sign-up orphan accounts~~ RESOLVED by 4c-2 (ADR-027 addendum). Was: (pre-existing, seen live under CPU load) when `register_user` hits the 5 s admin timeout, geo_service
   answers 503 and its rollback `remove_user` can reach MongooseIM before the slow register commits. That leaves an XMPP account
   with no profile, and nothing is logged (`log_failure/2` skips `unavailable`/`not_found`, and `geo_session:register/4` logs
   nothing on that branch). Fix: a `session_rollback` event with `step => register` plus a reason atom; a delayed second
@@ -156,7 +156,7 @@ Carry-forward from 4b (ADR-026):
   `meck:new(geo_rate)` once in `setup/0`; `ok = accept_move(...)` would read better than the bare call.
 
 Carry-forward from 4c (ADR-027):
-- **4c-2 (user decision U3-A, right after 4c): sign-up orphan accounts.** (1) Log `session_rollback` with `step => register` and
+- ~~**4c-2 (user decision U3-A, right after 4c): sign-up orphan accounts.**~~ DONE (ADR-027 addendum: `session_rollback` log + `geo_account_cleanup` retries at +30 s / +120 s). (1) Log `session_rollback` with `step => register` and
   `reason => unavailable | bad_response | rejected`; (2) a delayed second `removeUser` at about +30 s and +120 s, owned by a supervised
   worker (could reuse 4c's unit queue as `{remove_account, Localpart}`; `not_found` means done); (3) correct the header comment at
   `geo_session.erl:11-13`; (4) optionally a longer register timeout. Rejected: a `listUsers` x `profiles` sweep (O(all users), races
@@ -176,14 +176,14 @@ Carry-forward from 4c (ADR-027):
 
 ## Phase 4 — Room lifecycle & movement
 - Decisions (user, 2026-12-06): **P4-1-A** no per-cell geo_room processes (see item 1); **P4-2-A** slice order 4a → 4b (geo_rate +
-  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a, 4b and 4c done; next 4c-2 (sign-up orphan accounts), then 4d-1. Plan:
+  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a, 4b, 4c and 4c-2 done; next 4d-1. Plan:
   `.claude/plans/phase-4-breakdown.md`.
 - [ ] `geo_room` process per active cell with idle shutdown under `geo_room_sup` — superseded by P4-1-A: no per-cell processes;
       single supervised workers + a room-keyed lock (ADR-025 with the first server slice that needs it)
 - [x] Client hysteresis + automatic room switching + "you entered …" notice (slice 4a, ADR-024; live-verified 2026-12-06)
 - [x] `geo_rate`: token bucket + impossible-jump rejection; `geo_rate` also limits POST /api/session and POST /api/session/renew per client IP (trusted-proxy XFF) (slice 4b, ADR-025/026; live-verified 2026-12-06)
 - [x] Membership lifecycle: expiry 30 min after the user leaves the room (occupants never expired), periodic 15-min reconcile sweep, membership table cap, ghost reaping in 60 s via mod_ping 30/15 (slice 4c, ADR-027; live-verified 2026-12-07)
-- [ ] Sign-up orphan accounts: log the register rollback and retry the cleanup (slice 4c-2, ADR-027 U3-A)
+- [x] Sign-up orphan accounts: log the register rollback and retry the cleanup (slice 4c-2, ADR-027 addendum; 2026-12-09)
 - [ ] Ephemeral history: MAM limited to last 24 h; idle rooms TTL'd in MongoDB
 - **Demo:** walk (or drag the dev pin) across cells and watch rooms switch
 
