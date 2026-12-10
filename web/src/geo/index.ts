@@ -14,4 +14,5 @@ export type {
   RoomAssigner,
   RoomAssignment,
 } from './roomAssigner';
-export type { Cell, CellPrecision } from './cell';
+export { RANGES } from './cell';
+export type { AreaRange, Cell, CellPrecision } from './cell';

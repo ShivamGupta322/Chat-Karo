@@ -77,7 +77,7 @@ describe('useRoomAssignment', () => {
     const signals: AbortSignal[] = [];
     const assigner = createRoomAssigner({
       locate: {
-        locate: (_point, signal) => {
+        locate: (_point, _range, signal) => {
           signals.push(signal);
           return new Promise(() => undefined);
         },

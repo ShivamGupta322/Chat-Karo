@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cellCentre, cellFor } from '../../src/geo/cell';
+import { cellCentre, cellFor, rangeOf, widen } from '../../src/geo/cell';
 import { VECTORS } from './vectors';
 
 describe('cellFor', () => {
@@ -59,5 +59,30 @@ describe('cellCentre', () => {
       ok: false,
       error: 'invalid-geohash',
     });
+  });
+});
+
+describe('ranges', () => {
+  const D = { precision: 7, geohash: 'u4pruyd' } as const;
+
+  it('widen gives the enclosing cell, the same as encoding the point at that precision', () => {
+    expect(widen(D, 'block')).toBe(D);
+    expect(widen(D, 'neighbourhood')).toEqual({ precision: 6, geohash: 'u4pruy' });
+    expect(widen(D, 'area')).toEqual({ precision: 5, geohash: 'u4pru' });
+    for (const [range, precision] of [['neighbourhood', 6], ['area', 5]] as const) {
+      const direct = cellFor(57.64911, 10.40744, precision);
+      expect(direct).toEqual({ ok: true, cell: widen(D, range) });
+    }
+  });
+
+  it('never narrows a cell', () => {
+    const area = { precision: 5, geohash: 'u4pru' } as const;
+    expect(widen(area, 'block')).toBe(area);
+  });
+
+  it('rangeOf names the range of a cell', () => {
+    expect(rangeOf(D)).toBe('block');
+    expect(rangeOf(widen(D, 'neighbourhood'))).toBe('neighbourhood');
+    expect(rangeOf(widen(D, 'area'))).toBe('area');
   });
 });

@@ -31,6 +31,8 @@ function panel(
       area={area}
       assignment={assignment}
       entered={entered}
+      range="block"
+      onRangeChange={() => undefined}
       onShare={onShare}
       onSwitchArea={onSwitchArea}
       onRetryAssign={onRetryAssign}
@@ -137,6 +139,8 @@ describe('AreaPanel', () => {
           }}
           assignment={{ status: 'none', room: null }}
           entered={null}
+          range="block"
+          onRangeChange={() => undefined}
           onSwitchArea={() => undefined}
           onRetryAssign={() => undefined}
         />
@@ -162,6 +166,8 @@ describe('AreaPanel', () => {
           }}
           assignment={{ status: 'none', room: null }}
           entered={null}
+          range="block"
+          onRangeChange={() => undefined}
           onSwitchArea={() => undefined}
           onRetryAssign={() => undefined}
         />
@@ -245,6 +251,8 @@ describe('AreaPanel', () => {
             area={LOCATED}
             assignment={assignment}
             entered={null}
+            range="block"
+            onRangeChange={() => undefined}
             onShare={() => undefined}
             onSwitchArea={() => undefined}
             onRetryAssign={() => {

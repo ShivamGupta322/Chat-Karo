@@ -23,10 +23,11 @@ export function useRoomAssignment(cell: Cell | null): {
   const assigner = useContext(RoomAssignerContext);
   if (assigner === null) throw new Error('useRoomAssignment must be used inside a RoomAssignerProvider');
   const geohash = cell === null ? null : cell.geohash;
+  const precision = cell === null ? null : cell.precision;
 
   useEffect(() => {
-    assigner.assign(geohash === null ? null : { precision: 7, geohash });
-  }, [assigner, geohash]);
+    assigner.assign(geohash === null || precision === null ? null : { precision, geohash });
+  }, [assigner, geohash, precision]);
   useEffect(
     () => () => {
       assigner.assign(null);

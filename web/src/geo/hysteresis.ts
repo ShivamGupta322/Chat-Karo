@@ -67,7 +67,7 @@ export function assessFix(
   const beyond =
     committed === null
       ? true
-      : cell.geohash === committed.geohash
+      : cell.geohash.startsWith(committed.geohash) // the committed cell may be wider (ADR-030)
         ? false
         : distanceOutsideM(point, committed) >= requiredMarginM(accuracyM);
   const coarse = accuracyM !== null && Number.isFinite(accuracyM) && accuracyM > COARSE_ACCURACY_M;

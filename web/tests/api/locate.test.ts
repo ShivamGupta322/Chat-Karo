@@ -73,17 +73,18 @@ async function run(
   tokens: TokenAccess = fakeTokens(),
 ): Promise<LocateResult> {
   const { http } = fakeHttp(r);
-  return createLocateApi({ http, tokens, mucDomain: MUC }).locate(POINT, signal);
+  return createLocateApi({ http, tokens, mucDomain: MUC }).locate(POINT, 'block', signal);
 }
 
 const BAD = { ok: false, error: { kind: 'bad-response' } };
 
 describe('createLocateApi request', () => {
-  it('posts /locate with the timeout, the signal, the token and exactly {lat, lng}', async () => {
+  it('posts /locate with the timeout, the signal, the token and exactly {lat, lng, range}', async () => {
     const { http, calls } = fakeHttp(respond(200, GOOD));
     const ctrl = new AbortController();
     const r = await createLocateApi({ http, tokens: fakeTokens(), mucDomain: MUC }).locate(
       POINT,
+      'block',
       ctrl.signal,
     );
     expect(r).toEqual({
@@ -94,18 +95,18 @@ describe('createLocateApi request', () => {
     expect(calls[0]?.path).toBe('/locate');
     expect(calls[0]?.opts).toEqual({ timeoutMs: 10_000, token: 'tok', signal: ctrl.signal });
     expect(LOCATE_TIMEOUT_MS).toBe(10_000);
-    expect(Object.keys(calls[0]?.body as object)).toEqual(['lat', 'lng']);
+    expect(Object.keys(calls[0]?.body as object)).toEqual(['lat', 'lng', 'range']);
     expect(JSON.stringify(calls[0]?.body)).toBe(
-      '{"lat":57.64869689941406,"lng":10.407485961914062}',
+      '{"lat":57.64869689941406,"lng":10.407485961914062,"range":"block"}',
     );
   });
 
-  it('never forwards extra keys (accuracy, range) carried by the input', async () => {
+  it('never forwards extra keys carried by the input: no accuracy, and the range is the argument', async () => {
     const { http, calls } = fakeHttp(respond(200, GOOD));
     const sneaky = { ...POINT, accuracy: 5, range: 'area' } as typeof POINT;
-    await createLocateApi({ http, tokens: fakeTokens(), mucDomain: MUC }).locate(sneaky, signal);
-    expect(Object.keys(calls[0]?.body as object)).toEqual(['lat', 'lng']);
-    expect(JSON.stringify(calls[0]?.body)).not.toMatch(/accuracy|range/);
+    await createLocateApi({ http, tokens: fakeTokens(), mucDomain: MUC }).locate(sneaky, 'block', signal);
+    expect(Object.keys(calls[0]?.body as object)).toEqual(['lat', 'lng', 'range']);
+    expect(JSON.stringify(calls[0]?.body)).not.toMatch(/accuracy|"area"/);
   });
 });
 
@@ -359,7 +360,7 @@ describe('createLocateApi with the real token manager', () => {
       [unauthorized, respond(200, GOOD)],
       [renewed('second')],
     );
-    expect((await locate.locate(POINT, signal)).ok).toBe(true);
+    expect((await locate.locate(POINT, 'block', signal)).ok).toBe(true);
     expect(calls).toHaveLength(2);
     expect(calls.map((c) => c.opts.token)).toEqual(['first', 'second']);
     expect(renews.n).toBe(1);
@@ -370,7 +371,7 @@ describe('createLocateApi with the real token manager', () => {
       [unauthorized, unauthorized, respond(200, GOOD)],
       [renewed('second')],
     );
-    expect(await locate.locate(POINT, signal)).toEqual(BAD);
+    expect(await locate.locate(POINT, 'block', signal)).toEqual(BAD);
     expect(calls).toHaveLength(2);
   });
 
@@ -379,7 +380,7 @@ describe('createLocateApi with the real token manager', () => {
       [unauthorized],
       [{ ok: false, error: { kind: 'http', status: 401, code: 'unauthorized', retryAfterMs: null } }],
     );
-    expect(await locate.locate(POINT, signal)).toEqual({
+    expect(await locate.locate(POINT, 'block', signal)).toEqual({
       ok: false,
       error: { kind: 'identity-invalid' },
     });

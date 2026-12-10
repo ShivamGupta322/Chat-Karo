@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OnlineSource, Timers } from '../../src/api';
-import type { LocateApi, LocatePoint, LocateResult } from '../../src/api/locate';
+import type { LocateApi, LocatePoint, LocateRange, LocateResult } from '../../src/api/locate';
 import { createRoomAssigner, type RoomAssignment } from '../../src/geo/roomAssigner';
 
 const MUC = 'muc.chaterl.localhost';
@@ -26,6 +26,7 @@ const failure = (error: Extract<LocateResult, { ok: false }>['error']): LocateRe
 
 interface Req {
   point: LocatePoint;
+  range: LocateRange;
   signal: AbortSignal;
   resolve(r: LocateResult): void;
 }
@@ -39,9 +40,9 @@ function setup(): {
 } {
   const reqs: Req[] = [];
   const locate: LocateApi = {
-    locate: (point, signal) =>
+    locate: (point, range, signal) =>
       new Promise<LocateResult>((resolve) => {
-        reqs.push({ point, signal, resolve });
+        reqs.push({ point, range, signal, resolve });
       }),
   };
   const pending: { ms: number; fire(): void; id: number }[] = [];
@@ -108,6 +109,42 @@ describe('createRoomAssigner', () => {
       cell: A,
       room: { jid: `r_nbb4vyrjjtcyurctiqll4i5p6l@${MUC}`, cell: 'u4pruyd' },
     });
+  });
+
+  // Centres computed independently of cellCentre.
+  it.each([
+    ['neighbourhood', 6, 'u4pruy', { lat: 57.64801025390625, lng: 10.4095458984375 }],
+    ['area', 5, 'u4pru', { lat: 57.63427734375, lng: 10.39306640625 }],
+  ] as const)('range %s sends that range and only that wider cell\'s centre', async (range, precision, cell, centre) => {
+    const { assigner, reqs } = setup();
+    const jid = `r_onaamr6ecnpwtuts625b2ua4c7@${MUC}`;
+    assigner.assign({ precision, geohash: cell });
+    expect(reqs[0]).toMatchObject({ point: centre, range });
+    reqs[0]?.resolve({ ok: true, value: { cell, precision, range, roomJid: jid } });
+    await flush();
+    expect(assigner.getState()).toMatchObject({ status: 'assigned', room: { jid, cell } });
+  });
+
+  it('switching range keeps the old room until the new one is assigned, and drops a late answer', async () => {
+    const { assigner, reqs } = setup();
+    assigner.assign(A);
+    reqs[0]?.resolve(answer('u4pruyd'));
+    await flush();
+    assigner.assign({ precision: 5, geohash: 'u4pru' });
+    expect(assigner.getState()).toMatchObject({ status: 'assigning', room: { cell: 'u4pruyd' } });
+    assigner.assign(A);
+    expect(reqs[1]?.signal.aborted).toBe(true);
+    reqs[2]?.resolve(answer('u4pruyd'));
+    await flush();
+    expect(assigner.getState()).toMatchObject({ status: 'assigned', room: { cell: 'u4pruyd' } });
+  });
+
+  it('an answer for another range than the one asked is a bad response', async () => {
+    const { assigner, reqs } = setup();
+    assigner.assign({ precision: 6, geohash: 'u4pruy' });
+    reqs[0]?.resolve(answer('u4pruyd'));
+    await flush();
+    expect(assigner.getState()).toMatchObject({ status: 'failed', reason: 'bad-response' });
   });
 
   it.each(['assigning', 'assigned', 'failed'] as const)(

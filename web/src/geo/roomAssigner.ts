@@ -2,7 +2,7 @@
 // The cell centre exists only as a local inside begin(); the state holds a Cell and the assigned room.
 import { browserOnline, type OnlineSource, type Timers } from '../api';
 import type { LocateApi } from '../api/locate';
-import { cellCentre, type Cell } from './cell';
+import { cellCentre, rangeOf, type Cell } from './cell';
 
 export type AssignFailure =
   | 'unavailable'
@@ -129,12 +129,12 @@ export function createRoomAssigner(o: {
     ctrl = controller;
     setState({ status: 'assigning', cell, room: kept });
     void (async (): Promise<void> => {
-      const r = await o.locate.locate(centre.point, controller.signal);
+      const r = await o.locate.locate(centre.point, rangeOf(cell), controller.signal);
       if (disposed || mine !== generation) return;
       ctrl = null;
       if (r.ok) {
         const v = r.value;
-        if (v.range !== 'block' || v.precision !== 7 || v.cell !== cell.geohash) {
+        if (v.range !== rangeOf(cell) || v.precision !== cell.precision || v.cell !== cell.geohash) {
           fail(cell, 'bad-response');
           return;
         }

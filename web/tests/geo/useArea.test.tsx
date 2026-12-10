@@ -505,3 +505,125 @@ describe('useArea', () => {
     expect(result.current.dev.cell).toBeNull();
   });
 });
+
+describe('useArea range (ADR-030)', () => {
+  // About 138 m north of u4pruy's north edge, in u4pruz.
+  const NEXT_NEIGHBOURHOOD = { lat: 57.652, lng: 10.4095 };
+  type Hook = ReturnType<typeof mountLocated>;
+  const setRange = ({ result }: Hook, range: 'block' | 'neighbourhood' | 'area'): void => {
+    act(() => {
+      result.current.setRange(range);
+    });
+  };
+  const fix = (p: { lat: number; lng: number }): void => {
+    act(() => {
+      geo.emit(p.lat, p.lng);
+    });
+  };
+  const dev = ({ result }: Hook, p: { lat: number; lng: number }): void => {
+    act(() => {
+      result.current.dev.set(p);
+    });
+  };
+
+  it('starts at block; each range applies at once, both ways, with no new fix', () => {
+    const hook = mountLocated();
+    expect(hook.result.current.range).toBe('block');
+    setRange(hook, 'area');
+    expect(hook.result.current.range).toBe('area');
+    expect(hook.result.current.state).toMatchObject({ cell: { precision: 5, geohash: 'u4pru' }, pending: null });
+    setRange(hook, 'neighbourhood');
+    expect(hook.result.current.state).toMatchObject({ cell: { precision: 6, geohash: 'u4pruy' } });
+    setRange(hook, 'block');
+    expect(hook.result.current.state).toMatchObject({ cell: { precision: 7, geohash: 'u4pruyd' }, pending: null });
+  });
+
+  it('a range chosen before sharing the location applies to the first fix', () => {
+    const hook = renderHook(() => useArea());
+    setRange(hook, 'area');
+    act(() => {
+      hook.result.current.start();
+    });
+    fix(A);
+    expect(hook.result.current.state).toMatchObject({ cell: { precision: 5, geohash: 'u4pru' } });
+  });
+
+  it('moving between blocks of one neighbourhood changes nothing; narrowing lands on the latest block', () => {
+    const hook = mountLocated();
+    setRange(hook, 'neighbourhood');
+    fix(B);
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruy' }, pending: null });
+    advance(20_000);
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruy' }, pending: null });
+    setRange(hook, 'block');
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruye' }, pending: null });
+  });
+
+  it('leaving the neighbourhood waits out the dwell, which moving on inside the next one does not restart', () => {
+    const hook = mountLocated();
+    setRange(hook, 'neighbourhood');
+    fix(NEXT_NEIGHBOURHOOD);
+    expect(hook.result.current.state).toMatchObject({
+      cell: { geohash: 'u4pruy' },
+      pending: { precision: 6, geohash: 'u4pruz' },
+    });
+    advance(5_000);
+    fix({ lat: 57.654, lng: 10.4095 });
+    advance(4_999);
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruy' } });
+    advance(1);
+    expect(hook.result.current.state).toMatchObject({ cell: { precision: 6, geohash: 'u4pruz' }, pending: null });
+  });
+
+  it('changing the range ends a pending move at the latest position', () => {
+    const hook = mountLocated();
+    fix(B);
+    expect(hook.result.current.state).toMatchObject({ pending: { geohash: 'u4pruye' } });
+    setRange(hook, 'neighbourhood');
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruy' }, pending: null });
+    setRange(hook, 'block');
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruye' }, pending: null });
+  });
+
+  it('dev pin: follows the range, and remembers the newest pick inside the wider cell', () => {
+    const hook = mountLocated();
+    dev(hook, A);
+    setRange(hook, 'neighbourhood');
+    dev(hook, B);
+    expect(hook.result.current.state).toMatchObject({ source: 'dev-pin', cell: { geohash: 'u4pruy' }, pending: null });
+    expect(hook.result.current.dev.cell).toEqual({ precision: 6, geohash: 'u4pruy' });
+    setRange(hook, 'block');
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruye' }, pending: null });
+  });
+
+  it('dev pin: a move at a wider range lands on the newest pick; going back to the device keeps the range', () => {
+    const hook = mountLocated();
+    dev(hook, A);
+    setRange(hook, 'neighbourhood');
+    dev(hook, NEXT_NEIGHBOURHOOD);
+    expect(hook.result.current.state).toMatchObject({ pending: { precision: 6, geohash: 'u4pruz' } });
+    advance(10_000);
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruz' }, pending: null });
+    act(() => {
+      hook.result.current.dev.clear();
+    });
+    expect(hook.result.current.state).toMatchObject({ source: 'device', cell: { geohash: 'u4pruy' } });
+  });
+
+  it('a coarse fix elsewhere offers the manual switch at the chosen range only', () => {
+    const hook = mountLocated();
+    setRange(hook, 'neighbourhood');
+    act(() => {
+      geo.emit(B.lat, B.lng, 5_000);
+    });
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruy' }, moved: false });
+    act(() => {
+      geo.emit(C.lat, C.lng, 5_000);
+    });
+    expect(hook.result.current.state).toMatchObject({ cell: { geohash: 'u4pruy' }, moved: true });
+    act(() => {
+      hook.result.current.commitMove();
+    });
+    expect(hook.result.current.state).toMatchObject({ cell: { precision: 6, geohash: 'gcpvj0' }, moved: false });
+  });
+});

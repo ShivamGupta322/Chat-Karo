@@ -57,9 +57,9 @@ const SPOT_B = { lat: 57.64911, lng: 10.4087 };
 const NEAR_EDGE = { lat: 57.64911, lng: 10.40834 }; // about 10 m past u4pruyd's east edge
 const MUC = 'muc.chaterl.localhost';
 // What the browser must send: the centre of each cell (hard-coded geo_service values), never the raw spot.
-const BODY_A = '{"lat":57.64869689941406,"lng":10.407485961914062}';
-const BODY_B = '{"lat":57.64869689941406,"lng":10.408859252929688}';
-const BODY_C = '{"lat":51.50733947753906,"lng":-0.1284027099609375}';
+const BODY_A = '{"lat":57.64869689941406,"lng":10.407485961914062,"range":"block"}';
+const BODY_B = '{"lat":57.64869689941406,"lng":10.408859252929688,"range":"block"}';
+const BODY_C = '{"lat":51.50733947753906,"lng":-0.1284027099609375,"range":"block"}';
 // An arbitrary valid opaque room name: the client only checks the shape, not that it matches a cell.
 const CELL_ROOM_C = 'r_onaamr6ecnpwtuts625b2ua4c7@muc.chaterl.localhost';
 const ROOM_OF_CELL: Record<string, string> = {
@@ -794,6 +794,48 @@ describe('chat flow', () => {
       expect(screen.getByRole('button', { name: 'Load earlier messages' })).toBeInTheDocument();
     }, 20_000);
 
+    it('choosing a wider range locates with only that cell, swaps rooms once and says so; narrowing goes back', async () => {
+      const BODY_AREA = '{"lat":57.63427734375,"lng":10.39306640625,"range":"area"}';
+      const AREA_ROOM = 'r_45xdkaaa6qptueekayrrugkwqy@' + MUC;
+      const { t, requests } = mountApp({
+        stored: true,
+        routes: {
+          [LOCATE_URL]: (req) =>
+            req.body === BODY_AREA
+              ? reply(200, { cell: 'u4pru', precision: 5, range: 'area', room_jid: AREA_ROOM })
+              : locateAnswer(req),
+        },
+      });
+      await signInAndJoin(t);
+      const choose = async (name: RegExp): Promise<void> => {
+        act(() => {
+          screen.getByRole('radio', { name }).click();
+        });
+        await settle();
+      };
+
+      await choose(/^Area/);
+      expect(leavesTo(t)).toEqual([`${CELL_ROOM}/alice`]);
+      expect(joinsTo(t)).toEqual([`${CELL_ROOM}/alice`, `${AREA_ROOM}/alice`]);
+      act(() => {
+        t.pushStanza(presence('alice', ['110'], undefined, AREA_ROOM));
+      });
+      expect(screen.getByText(/You're in/)).toHaveTextContent("You're in Area u4pru as alice");
+      expect(screen.getByText('You entered Area u4pru.')).toBeInTheDocument();
+
+      await choose(/^Block/);
+      expect(joinsTo(t)).toEqual([
+        `${CELL_ROOM}/alice`,
+        `${AREA_ROOM}/alice`,
+        `${CELL_ROOM}/alice`,
+      ]);
+      expect(requests.filter((r) => r.url === LOCATE_URL).map((r) => r.body)).toEqual([
+        BODY_A,
+        BODY_AREA,
+        BODY_A,
+      ]);
+    }, 20_000);
+
     it('a switch while reconnecting joins only the new room, once, after the connection is back', async () => {
       const { t } = mountApp({ stored: true });
       await signInAndJoin(t);
@@ -1448,7 +1490,7 @@ describe('chat flow', () => {
         const bodies = locateRequests(requests).map((r) => r.body);
         expect(bodies).toEqual([BODY_A, BODY_B, BODY_C]);
         expect(
-          bodies.some((b) => /57\.64911|10\.40744|10\.4087\b|51\.5074\b|-0\.1278|accuracy|range/.test(b)),
+          bodies.some((b) => /57\.64911|10\.40744|10\.4087\b|51\.5074\b|-0\.1278|accuracy/.test(b)),
         ).toBe(false);
 
         const stores = JSON.stringify([

@@ -155,6 +155,8 @@ export function Chat({
             area={area.state}
             assignment={assignment}
             entered={entered}
+            range={area.range}
+            onRangeChange={area.setRange}
             onRetryAssign={retryAssign}
             onShare={area.start}
             onSwitchArea={area.commitMove}

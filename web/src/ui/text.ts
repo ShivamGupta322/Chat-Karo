@@ -133,6 +133,12 @@ export const HISTORY_TEXT = {
   gapTruncated: "Some messages from while you were away couldn't be loaded.",
 } as const;
 
+export const RANGE_TEXT = {
+  legend: 'Chat with people within',
+  name: { block: 'Block', neighbourhood: 'Neighborhood', area: 'Area' },
+  size: { block: 'about 150 m', neighbourhood: 'about 1 km', area: 'about 5 km' },
+} as const;
+
 export const AREA_TEXT = {
   heading: 'Your area',
   areaLabel: (code: string): string => `Area ${code}`,

@@ -1,12 +1,15 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { AreaState, AssignFailure, RoomAssignment } from '../geo';
+import type { AreaRange, AreaState, AssignFailure, RoomAssignment } from '../geo';
 import { AREA_TEXT } from '../ui/text';
+import { RangePicker } from './RangePicker';
 
 export interface AreaPanelProps {
   area: AreaState;
   assignment: RoomAssignment;
   /** The area code to announce as "You entered ...", or null (useEnteredNotice). */
   entered: string | null;
+  range: AreaRange;
+  onRangeChange: (range: AreaRange) => void;
   onShare: () => void;
   onSwitchArea: () => void;
   onRetryAssign: () => void;
@@ -89,6 +92,8 @@ export function AreaPanel({
   area,
   assignment,
   entered,
+  range,
+  onRangeChange,
   onShare,
   onSwitchArea,
   onRetryAssign,
@@ -161,6 +166,10 @@ export function AreaPanel({
                   : AREA_TEXT.switchArea}
           </button>
         </div>
+      )}
+      {/* Offered before sharing too: a wider range tells the server less. */}
+      {area.status !== 'unsupported' && area.status !== 'insecure-context' && (
+        <RangePicker range={range} onChange={onRangeChange} />
       )}
     </section>
   );

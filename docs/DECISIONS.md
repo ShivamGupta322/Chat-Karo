@@ -1991,3 +1991,17 @@ listRoomAffiliations` / `listRoomUsers` and `muc_room_aff` row counts per test l
 - Rejected: a Postgres driver in geo_service (ADR-021); keeping old rows until the room goes idle (never, for the lobby).
 **Residuals:** depends on MongooseIM's table and id layout: re-check on upgrade. No index on `id` alone, so each pass scans the table. Deleted rows stay on disk until vacuum, and in any backup.
 **Evidence:** `bash infra/mam-purge/test.sh` (throwaway Postgres, the real MongooseIM schema): 11 checks passed. Against the dev database, read-only: the service connects, and 203 of 203 archived messages were past the cutoff. With the user's approval the service was then switched on; its first pass logged `deleted=203 undated=11` (the 11 predate the ADR-011 fix), leaving 0 rows, and the container became healthy. Fresh messages being kept is covered by the test, not seen live (there were none).
+
+## ADR-030 — The client chooses its range (range picker)
+**Status:** Accepted (Phase 5, slice 1, 2026-12-10; built without the supervisor at the user's request; the design was chosen by Claude). Uses the ranges of ADR-001 that `POST /api/locate` already supported; no server change.
+**Decision:**
+- Three native radio buttons in the area panel (Block, Neighborhood, Area), not a drag slider: every value passed on the way would leave one room and join another. Block is the default.
+- The client still keeps its position only as a block cell. A wider cell is a prefix of its geohash, so changing range needs no new fix, does not restart the location watch, and narrowing lands on the newest block.
+- An explicit choice switches at once (no 10 s dwell). Movement keeps the ADR-024 margin and dwell, measured against the chosen cell: at Area, crossing a block border does nothing.
+- **Privacy:** the request carries the centre of the chosen cell plus `range`, so at Area the server never learns the block. The picker is offered before location is shared.
+- The answer must match the requested range, precision and cell, otherwise it is a bad response.
+- The choice is not saved: a reload starts at Block.
+**Residuals:**
+- Each choice is a locate request and counts against the per-user rate limit (ADR-026). Arrow keys from Block to Area pass through Neighborhood.
+- The impossible-jump check allows for the size of both cells, so alternating Area and Block gives about 3.5 km of slack per switch. A hand-written client could use this to creep faster than the speed limit, within the rate limit.
+- The room label is "Area <code>" at every range, next to a range also called "Area".

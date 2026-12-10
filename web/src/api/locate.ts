@@ -1,6 +1,6 @@
 // POST /api/locate (ADR-018, ADR-019 D3, ADR-026: 429 = a rate limit, retried like an outage; 409 implausible_move =
-// the server refuses a jump that is too fast for the time that passed, retried later by the assigner). The body is the centre of the caller's precision-7 cell, built from
-// exactly two fields. Never throws, never logs: every outcome is a value.
+// the server refuses a jump that is too fast for the time that passed, retried later by the assigner). The body is the centre of the caller's cell at the chosen range
+// (ADR-030) and that range: exactly three fields. Never throws, never logs: every outcome is a value.
 // Room names are opaque (ADR-023): the client checks the SHAPE of room_jid (r_ + 26 base32 characters
 // @ the MUC domain), not that it belongs to the cell. It cannot: the name is an HMAC under a server-side key.
 import { isRecord, statusError, type ApiError, type ApiResult, type Http } from './http';
@@ -29,7 +29,7 @@ export type LocateFailure =
 export type LocateResult = { ok: true; value: LocateAnswer } | { ok: false; error: LocateFailure };
 export interface LocateApi {
   /** Never rejects. */
-  locate: (point: LocatePoint, signal: AbortSignal) => Promise<LocateResult>;
+  locate: (point: LocatePoint, range: LocateRange, signal: AbortSignal) => Promise<LocateResult>;
 }
 
 const ROOM_LOCAL_RE = /^r_[a-z2-7]{26}$/;
@@ -85,13 +85,13 @@ export function createLocateApi(o: {
   mucDomain: string;
 }): LocateApi {
   return {
-    async locate(point, signal) {
+    async locate(point, range, signal) {
       try {
         const call = async (token: string): Promise<ApiResult<unknown>> => {
-          // Built from the two fields on purpose: never spread the input (no accuracy, no range).
+          // Built field by field on purpose: never spread the input (no accuracy).
           const r = await o.http.postJson(
             '/locate',
-            { lat: point.lat, lng: point.lng },
+            { lat: point.lat, lng: point.lng, range },
             { timeoutMs: LOCATE_TIMEOUT_MS, token, signal },
           );
           if (!r.ok) return r;

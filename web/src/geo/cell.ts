@@ -1,7 +1,36 @@
+import type { LocateRange } from '../api/locate';
 import { decodeGeohashBounds, encodeGeohash, type GeohashError } from './geohash';
 
-/** Precision 7 = "Block" (~150 m cells), ADR-001. */
-export type CellPrecision = 7;
+/** 7 = Block (~150 m cells), 6 = Neighborhood (~1 km), 5 = Area (~5 km), ADR-001. */
+export type CellPrecision = 5 | 6 | 7;
+
+/** How far the chat reaches, narrowest first. */
+export type AreaRange = LocateRange;
+export const RANGES: readonly AreaRange[] = ['block', 'neighbourhood', 'area'];
+export const RANGE_PRECISION: Readonly<Record<AreaRange, CellPrecision>> = {
+  block: 7,
+  neighbourhood: 6,
+  area: 5,
+};
+const PRECISION_RANGE: Readonly<Record<CellPrecision, AreaRange>> = {
+  5: 'area',
+  6: 'neighbourhood',
+  7: 'block',
+};
+
+export function rangeOf(cell: Cell): AreaRange {
+  return PRECISION_RANGE[cell.precision];
+}
+
+/**
+ * The cell of `range` that contains `cell`: geohash cells nest, so it is a prefix. A cell cannot be narrowed:
+ * one already at or above the range is returned as it is.
+ */
+export function widen(cell: Cell, range: AreaRange): Cell {
+  const precision = RANGE_PRECISION[range];
+  if (precision >= cell.precision) return cell;
+  return { precision, geohash: cell.geohash.slice(0, precision) };
+}
 
 /** The only location-derived value allowed outside geo/. It carries no coordinates. */
 export interface Cell {

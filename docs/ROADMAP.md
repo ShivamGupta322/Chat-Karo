@@ -189,7 +189,7 @@ Carry-forward from 4c (ADR-027):
 - **Demo:** walk (or drag the dev pin) across cells and watch rooms switch
 
 ## Phase 5 — Differentiators
-- [ ] Range slider (Block / Neighborhood / Area)
+- [x] Range picker (Block / Neighborhood / Area; ADR-030)
 - [ ] Named places: seed script + `/api/places` + place-labelled rooms
 - [ ] Rich presence statuses
 - [ ] Moderation: block, report, mute room, per-room slow mode
