@@ -176,7 +176,7 @@ Carry-forward from 4c (ADR-027):
 
 ## Phase 4 — Room lifecycle & movement
 - Decisions (user, 2026-12-06): **P4-1-A** no per-cell geo_room processes (see item 1); **P4-2-A** slice order 4a → 4b (geo_rate +
-  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a, 4b, 4c, 4c-2 and 4d-1 done; next 4d-2 (MAM 24 h purge for active rooms). Plan:
+  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a, 4b, 4c, 4c-2 and 4d-1 done; 4d-2 (MAM 24 h purge) done too: Phase 4's planned slices are complete. Plan:
   `.claude/plans/phase-4-breakdown.md`.
 - [ ] `geo_room` process per active cell with idle shutdown under `geo_room_sup` — superseded by P4-1-A: no per-cell processes;
       single supervised workers + a room-keyed lock (ADR-025 with the first server slice that needs it)
@@ -185,7 +185,7 @@ Carry-forward from 4c (ADR-027):
 - [x] Membership lifecycle: expiry 30 min after the user leaves the room (occupants never expired), periodic 15-min reconcile sweep, membership table cap, ghost reaping in 60 s via mod_ping 30/15 (slice 4c, ADR-027; live-verified 2026-12-07)
 - [x] Sign-up orphan accounts: log the register rollback and retry the cleanup (slice 4c-2, ADR-027 addendum; 2026-12-09)
 - [x] Idle room retirement: rooms nobody located into for 24 h and nobody is in are deleted with their history (slice 4d-1, ADR-028; 2026-12-09)
-- [ ] Ephemeral history: MAM limited to last 24 h for active rooms (slice 4d-2)
+- [x] Ephemeral history: MAM limited to last 24 h for active rooms (slice 4d-2, ADR-029; switched on 2026-12-10)
 - **Demo:** walk (or drag the dev pin) across cells and watch rooms switch
 
 ## Phase 5 — Differentiators

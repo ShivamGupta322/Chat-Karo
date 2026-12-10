@@ -50,7 +50,7 @@ Claude Code.
 - Dev-mode "pick location on map" for testing and demos
 
 ### Differentiators
-- **Ephemeral rooms** — messages expire after 24 h (MongoDB TTL); idle rooms are cleaned up.
+- **Ephemeral rooms** — messages expire after 24 h (hourly archive purge, ADR-029); idle rooms are cleaned up.
 - **Range slider** — Block / Neighborhood / Area.
 - **Named places** — rooms attached to points of interest from a seeded `places` collection.
 - **Rich presence** — "just arrived", "leaving soon", short custom status (XMPP presence extension).

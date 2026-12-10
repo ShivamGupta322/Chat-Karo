@@ -86,7 +86,7 @@ recovers into the same room); a room it was removed from (kick, ban, 321, discon
 
 ### Messaging
 Pure XMPP: `groupchat` messages to the room JID; MongooseIM fans out. History via MAM (MUC archive),
-limited to 24 h by query and periodic purge (see ADR-004).
+limited to 24 h by query and by the hourly `mam_purge` Compose service (ADR-004, ADR-029).
 
 ## Room naming
 

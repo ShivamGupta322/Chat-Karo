@@ -113,6 +113,30 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Deletes archived room messages older than 24 h, hourly (ADR-029). PERMANENT: the messages cannot be
+  # recovered.
+  mam_purge:
+    image: postgres:16-alpine
+    entrypoint: ["sh", "/purge/purge.sh"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./infra/mam-purge:/purge:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # A pass succeeded within the last 2.5 h
+      test: ["CMD-SHELL", "find /tmp/last_ok -mmin -150 | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
 volumes:
   pg_data:
   mongo_data:
