@@ -18,11 +18,15 @@
 %% (ADR-026) under the user's lock, before any admin call, and records the cell as the user's last
 %% accepted one right after the grant succeeded (never after a refusal or a failure).
 %%
+%% Idle room retirement (ADR-028): geo_room_janitor uses occupants/2 and delete_room/2. A revoke
+%% whose room is not loaded and has no Mongo document counts as done: the room was retired (or is
+%% being retired), and loading it to revoke would bring a deleted room back.
+%%
 %% Nothing here logs a JID, a body or a password: a failure logs one event with atoms only.
 %% All geo_xmpp_admin and geo_session calls are fully qualified (the tests mock them).
 -module(geo_room_access).
 
--export([assign/3, grant/3, revoke/3]).
+-export([assign/3, grant/3, revoke/3, occupants/2, delete_room/2]).
 -export_type([ctx/0]).
 
 -define(MAX_CALL_MS, 5000).
@@ -42,7 +46,8 @@
 }.
 -type step() :: set_member | create_room | register_owner | configure_room | set_member_again.
 -type revoke_step() :: guard | set_none | set_none_again | crash | step().
--type event() :: room_access_failed | room_revoke_failed.
+-type retire_step() :: list_occupants | delete_room | delete_room_again | step().
+-type event() :: room_access_failed | room_revoke_failed | room_retire_failed.
 
 %% Grant, then revoke the previous room(s); serialised per user. No lock within the deadline is
 %% `unavailable` (503), like any other timeout.
@@ -192,12 +197,59 @@ revoke_loaded(Ctx, RoomJid, UserJid) ->
         ok ->
             ok;
         {error, room_not_found} ->
-            maybe
-                ok ?= load_room(Ctx, RoomJid, room_revoke_failed),
-                set_none_again(Ctx, RoomJid, UserJid)
+            case room_retired(RoomJid) of
+                true ->
+                    ok;
+                false ->
+                    maybe
+                        ok ?= load_room(Ctx, RoomJid, room_revoke_failed),
+                        set_none_again(Ctx, RoomJid, UserJid)
+                    end
             end;
         {error, Reason} ->
             revoke_failure(set_none, Reason)
+    end.
+
+%% Not loaded and no rooms document: retired (ADR-028). Unknown (Mongo down, bad document) is
+%% treated as not retired, the pre-4d-1 behaviour.
+-spec room_retired(binary()) -> boolean().
+room_retired(RoomJid) ->
+    [RoomId | _] = binary:split(RoomJid, <<"@">>),
+    geo_store:get_room(RoomId) =:= not_found.
+
+%% The bare JIDs of the room's occupants other than the room owner; a room that is not loaded has
+%% none (MongooseIM keeps no occupants for it).
+-spec occupants(ctx(), RoomJid :: binary()) -> {ok, [binary()]} | {error, unavailable | failed}.
+occupants(#{xmpp_domain := Domain, room_owner := Owner} = Ctx, RoomJid) ->
+    OwnerJid = <<Owner/binary, "@", Domain/binary>>,
+    case step(Ctx, list_occupants, fun(A, T) -> geo_xmpp_admin:list_occupants(A, RoomJid, T) end) of
+        {ok, Jids} -> {ok, [J || J <- Jids, J =/= OwnerJid]};
+        {error, room_not_found} -> {ok, []};
+        {error, Reason} -> failure(list_occupants, Reason, room_retire_failed)
+    end.
+
+%% Destroy the room in MongooseIM (affiliations and MAM go with it). deleteRoom works on loaded
+%% rooms only, so an unloaded room is loaded first (create/configure/exit) and deleted then.
+%% A room that is still not found after the load is gone: ok.
+-spec delete_room(ctx(), RoomJid :: binary()) -> ok | {error, unavailable | failed}.
+delete_room(Ctx, RoomJid) ->
+    Delete = fun(Step) ->
+        step(Ctx, Step, fun(A, T) -> geo_xmpp_admin:delete_room(A, RoomJid, T) end)
+    end,
+    case Delete(delete_room) of
+        ok ->
+            ok;
+        {error, room_not_found} ->
+            maybe
+                ok ?= load_room(Ctx, RoomJid, room_retire_failed),
+                case Delete(delete_room_again) of
+                    ok -> ok;
+                    {error, room_not_found} -> ok;
+                    {error, Reason} -> failure(delete_room_again, Reason, room_retire_failed)
+                end
+            end;
+        {error, Reason} ->
+            failure(delete_room, Reason, room_retire_failed)
     end.
 
 -spec set_none_again(ctx(), binary(), binary()) -> ok | {error, unavailable | failed}.
@@ -263,7 +315,9 @@ exit_owner(#{xmpp_domain := Domain, room_owner := Owner} = Ctx, RoomJid) ->
 
 %% One admin call with a timeout that shrinks with the deadline; below the minimum no call is
 %% made and the answer is `unavailable`.
--spec step(ctx(), revoke_step() | exit_room, fun((geo_xmpp_admin:admin(), pos_integer()) -> Result)) ->
+-spec step(ctx(), revoke_step() | retire_step() | exit_room, fun(
+    (geo_xmpp_admin:admin(), pos_integer()) -> Result
+)) ->
     Result | {error, unavailable}
 when
     Result :: term().
@@ -284,7 +338,7 @@ wrap(Step, {error, Reason}, Event) -> failure(Step, Reason, Event).
 failure(Step, Reason) ->
     failure(Step, Reason, room_access_failed).
 
--spec failure(step(), term(), event()) -> {error, unavailable | failed}.
+-spec failure(step() | retire_step(), term(), event()) -> {error, unavailable | failed}.
 failure(_Step, unavailable, _Event) ->
     {error, unavailable};
 failure(Step, Reason, Event) ->

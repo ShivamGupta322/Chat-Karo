@@ -491,7 +491,15 @@ child_order_test() ->
     {ok, {_, Specs}} = geo_service_sup:init(sup_args()),
     Ids = [Id || #{id := Id} <- Specs],
     ?assertMatch(
-        [geo_mongo_sup, geo_rate, geo_membership, geo_reconcile, geo_account_cleanup, _Http],
+        [
+            geo_mongo_sup,
+            geo_rate,
+            geo_membership,
+            geo_reconcile,
+            geo_account_cleanup,
+            geo_room_janitor,
+            _Http
+        ],
         Ids
     ),
     [Rate] = [S || #{id := geo_rate} = S <- Specs],
@@ -528,7 +536,8 @@ sup_args() ->
             max_rows => 100000
         },
         rate => cfg(),
-        cleanup_delays_ms => [30000, 90000]
+        cleanup_delays_ms => [30000, 90000],
+        room_janitor => #{idle_ms => 86400000, interval_ms => 600000}
     }.
 
 %%% Helpers ----------------------------------------------------------------------------------

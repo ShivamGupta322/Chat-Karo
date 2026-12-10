@@ -67,7 +67,8 @@ supervisor_passes_the_reconcile_keys_test() ->
         session => session_cfg(),
         reconcile => Reconcile,
         rate => #{},
-        cleanup_delays_ms => [30000, 90000]
+        cleanup_delays_ms => [30000, 90000],
+        room_janitor => #{idle_ms => 86400000, interval_ms => 600000}
     }),
     [#{start := {geo_reconcile, start_link, [Cfg]}}] =
         [C || #{id := geo_reconcile} = C <- Children],
@@ -101,10 +102,45 @@ supervisor_passes_the_cleanup_cfg_test() ->
             max_rows => 100
         },
         rate => #{},
-        cleanup_delays_ms => [111, 222]
+        cleanup_delays_ms => [111, 222],
+        room_janitor => #{idle_ms => 86400000, interval_ms => 600000}
     }),
     [#{start := {geo_account_cleanup, start_link, [Cfg]}, restart := permanent}] =
         [C || #{id := geo_account_cleanup} = C <- Children],
     ?assertMatch(
         #{xmpp_domain := <<"chaterl.localhost">>, delays_ms := [111, 222], admin := #{}}, Cfg
     ).
+
+%% The supervisor hands the admin client, the domains, the owner and the timings to geo_room_janitor
+%% (slice 4d-1), as a permanent worker right before the HTTP listener.
+supervisor_passes_the_janitor_cfg_test() ->
+    {ok, {_Flags, Children}} = geo_service_sup:init(#{
+        listen => #{ip => {127, 0, 0, 1}, port => 0},
+        mongo => #{},
+        session => session_cfg(),
+        reconcile => #{
+            start_delay_ms => 1,
+            sweep_interval_ms => 100,
+            expiry_ms => 1000,
+            expiry_tick_ms => 100,
+            max_rows => 100
+        },
+        rate => #{},
+        cleanup_delays_ms => [111, 222],
+        room_janitor => #{idle_ms => 333, interval_ms => 444}
+    }),
+    [#{start := {geo_room_janitor, start_link, [Cfg]}, restart := permanent}] =
+        [C || #{id := geo_room_janitor} = C <- Children],
+    ?assertMatch(
+        #{
+            xmpp_domain := <<"chaterl.localhost">>,
+            muc_domain := <<"muc.chaterl.localhost">>,
+            room_owner := <<"nearby-rooms">>,
+            idle_ms := 333,
+            interval_ms := 444,
+            admin := #{}
+        },
+        Cfg
+    ),
+    Ids = [Id || #{id := Id} <- Children],
+    ?assertEqual(geo_room_janitor, lists:nth(length(Ids) - 1, Ids)).

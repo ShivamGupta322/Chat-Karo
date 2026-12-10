@@ -10,7 +10,8 @@
     session := geo_config:session_cfg(),
     reconcile := geo_config:reconcile_cfg(),
     rate := geo_rate:cfg(),
-    cleanup_delays_ms := [pos_integer(), ...]
+    cleanup_delays_ms := [pos_integer(), ...],
+    room_janitor := geo_config:room_janitor_cfg()
 }.
 
 -spec start_link(args()) -> supervisor:startlink_ret().
@@ -24,11 +25,11 @@ init(#{
     session := Session,
     reconcile := Reconcile,
     rate := Rate,
-    cleanup_delays_ms := CleanupDelays
+    cleanup_delays_ms := CleanupDelays,
+    room_janitor := Janitor
 }) ->
     SupFlags = #{strategy => one_for_one, intensity => 5, period => 10},
-    %% No per-cell processes (ADR-025): the other children from docs/ARCHITECTURE.md (the room
-    %% janitor) arrive in later slices.
+    %% No per-cell processes (ADR-025).
     Children = [
         #{
             id => geo_mongo_sup,
@@ -77,6 +78,14 @@ init(#{
             shutdown => 5000,
             type => worker
         },
+        %% Idle room retirement (ADR-028, slice 4d-1): one timer, Mongo-driven. Before geo_http.
+        #{
+            id => geo_room_janitor,
+            start => {geo_room_janitor, start_link, [janitor_cfg(Session, Janitor)]},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker
+        },
         geo_http:child_spec(Listen, Session)
     ],
     {ok, {SupFlags, Children}}.
@@ -102,6 +111,21 @@ reconcile_cfg(
         expiry_ms => Expiry,
         expiry_tick_ms => Tick,
         max_rows => MaxRows
+    }.
+
+-spec janitor_cfg(geo_config:session_cfg(), geo_config:room_janitor_cfg()) ->
+    geo_room_janitor:cfg().
+janitor_cfg(
+    #{admin := Admin, xmpp_domain := Domain, muc_domain := MucDomain, room_owner := Owner},
+    #{idle_ms := Idle, interval_ms := Interval}
+) ->
+    #{
+        admin => Admin,
+        xmpp_domain => Domain,
+        muc_domain => MucDomain,
+        room_owner => Owner,
+        idle_ms => Idle,
+        interval_ms => Interval
     }.
 
 -spec cleanup_cfg(geo_config:session_cfg(), [pos_integer(), ...]) -> geo_account_cleanup:cfg().

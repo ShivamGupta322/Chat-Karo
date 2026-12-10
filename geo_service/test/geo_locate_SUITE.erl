@@ -20,6 +20,15 @@
     end_per_testcase/2
 ]).
 -export([
+    janitor_retires_idle_empty_room/1,
+    janitor_keeps_occupied_room/1,
+    janitor_loads_unloaded_room_to_delete_it/1,
+    janitor_skips_fresh_rooms/1,
+    janitor_delete_failure_restores_the_document/1,
+    revoke_after_retire_never_recreates/1,
+    locate_after_retire_recreates/1
+]).
+-export([
     locate_200_block/1,
     same_cell_updates/1,
     ranges/1,
@@ -174,6 +183,7 @@ all() ->
         {group, rate},
         {group, mongo_down},
         {group, crash_injection},
+        {group, janitor},
         logs_contain_no_coordinates
     ].
 
@@ -195,6 +205,15 @@ groups() ->
         ]},
         {expiry, [], expiry_cases()},
         {periodic, [], [periodic_sweep_revokes_iq_restored]},
+        {janitor, [], [
+            janitor_retires_idle_empty_room,
+            janitor_keeps_occupied_room,
+            janitor_loads_unloaded_room_to_delete_it,
+            janitor_skips_fresh_rooms,
+            janitor_delete_failure_restores_the_document,
+            revoke_after_retire_never_recreates,
+            locate_after_retire_recreates
+        ]},
         {crash_injection, [], [
             crash_in_cell_for,
             crash_function_clause_with_args,
@@ -1593,6 +1612,115 @@ ensure_reconciler(false) ->
     _ = supervisor:terminate_child(geo_service_sup, geo_reconcile),
     ok.
 
+%%% Idle room retirement (ADR-028; the janitor group) -------------------------------------------
+%% run_now(0) treats every room touched before "now" as idle.
+
+janitor_retires_idle_empty_room(_Config) ->
+    Sub = new_sub(),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    {ok, _} = room_doc(RoomA),
+    ok = geo_fake_mim:reset_calls(),
+    timer:sleep(5),
+    {ok, #{retired := 1} = Counts} = geo_room_janitor:run_now(0),
+    1 = maps:size(Counts),
+    [list_users, delete_room] = ops(),
+    not_found = room_doc(RoomA),
+    false = geo_fake_mim:is_loaded(RoomA),
+    [] = geo_fake_mim:affs(user_jid(Sub)).
+
+janitor_keeps_occupied_room(_Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    ok = geo_fake_mim:set_occupant(RoomA, <<UserJid/binary, "/web">>),
+    {ok, #{<<"lastActiveAt">> := Before}} = room_doc(RoomA),
+    timer:sleep(5),
+    {ok, #{occupied := 1}} = geo_room_janitor:run_now(0),
+    {ok, #{<<"lastActiveAt">> := After}} = room_doc(RoomA),
+    true = After > Before,
+    true = geo_fake_mim:is_loaded(RoomA),
+    [RoomA] = geo_fake_mim:affs(UserJid),
+    %% Touched by the janitor: not idle for the next 24 h.
+    {ok, #{}} = geo_room_janitor:run_now(86400000).
+
+%% deleteRoom works on loaded rooms only: an unloaded room is loaded, then deleted (with its
+%% persistent affiliations).
+janitor_loads_unloaded_room_to_delete_it(_Config) ->
+    Sub = new_sub(),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    ok = geo_fake_mim:reset(),
+    [RoomA] = geo_fake_mim:affs(user_jid(Sub)),
+    ok = geo_fake_mim:reset_calls(),
+    timer:sleep(5),
+    {ok, #{retired := 1}} = geo_room_janitor:run_now(0),
+    [list_users, delete_room, create, configure, exit, delete_room] = ops(),
+    not_found = room_doc(RoomA),
+    false = geo_fake_mim:is_loaded(RoomA),
+    [] = geo_fake_mim:affs(user_jid(Sub)).
+
+janitor_skips_fresh_rooms(_Config) ->
+    Sub = new_sub(),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    ok = geo_fake_mim:reset_calls(),
+    {ok, #{}} = geo_room_janitor:run_now(3600000),
+    [] = ops(),
+    {ok, _} = room_doc(RoomA).
+
+janitor_delete_failure_restores_the_document(_Config) ->
+    Sub = new_sub(),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    {ok, Doc} = room_doc(RoomA),
+    ok = geo_fake_mim:set_mode(delete_503),
+    timer:sleep(5),
+    {ok, #{failed := 1}} = geo_room_janitor:run_now(0),
+    {ok, Doc} = room_doc(RoomA),
+    true = geo_fake_mim:is_loaded(RoomA),
+    ok = geo_fake_mim:set_mode(ok),
+    {ok, #{retired := 1}} = geo_room_janitor:run_now(0),
+    not_found = room_doc(RoomA).
+
+%% The user is still tracked in the retired room; moving revokes it without bringing it back.
+revoke_after_retire_never_recreates(_Config) ->
+    Sub = new_sub(),
+    UserJid = user_jid(Sub),
+    {200, _, BodyA} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(BodyA),
+    timer:sleep(5),
+    {ok, #{retired := 1}} = geo_room_janitor:run_now(0),
+    {ok, RoomA} = geo_membership:current(UserJid),
+    ok = geo_fake_mim:reset_calls(),
+    {200, _, BodyC} = locate_as(Sub, ?BODY_C),
+    RoomC = room_of(BodyC),
+    [#{vars := #{<<"room">> := RoomA}}] = [C || #{op := set_none} = C <- geo_fake_mim:calls()],
+    [] = [
+        C
+     || #{op := create, vars := #{<<"room">> := R}} = C <- geo_fake_mim:calls(), R =:= RoomA
+    ],
+    false = geo_fake_mim:is_loaded(RoomA),
+    not_found = room_doc(RoomA),
+    {ok, RoomC} = geo_membership:current(UserJid),
+    [RoomC] = geo_fake_mim:affs(UserJid).
+
+locate_after_retire_recreates(_Config) ->
+    Sub = new_sub(),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    RoomA = room_of(Body),
+    timer:sleep(5),
+    {ok, #{retired := 1}} = geo_room_janitor:run_now(0),
+    {200, _, Body} = locate_as(Sub, ?BODY_A),
+    {ok, _} = room_doc(RoomA),
+    true = geo_fake_mim:is_loaded(RoomA),
+    [RoomA] = geo_fake_mim:affs(user_jid(Sub)).
+
+room_doc(RoomJid) ->
+    [Id | _] = binary:split(RoomJid, <<"@">>),
+    geo_mongo:find_one(<<"rooms">>, #{<<"_id">> => Id}, #{}).
+
 %%% Rate limits and the jump check (ADR-026; the rate group) -----------------------------------
 %% locate bucket {3, 1 s}, speed 100 m/s, reset 60 s. A = u4pruyd, C = the next cell east (81.7 m),
 %% FAR = London (960 978 m), N = 2 290.55 m north.
@@ -1906,6 +2034,8 @@ start_app(Hosts, FakePort, ReconcileDelay, Extra) ->
         {membership_expiry_ms, 604800000},
         {membership_expiry_tick_ms, 3600000},
         {reconcile_sweep_interval_ms, 86400000},
+        %% The janitor never ticks on its own here; the janitor group calls run_now/1.
+        {room_janitor_interval_ms, 86400000},
         {rate_locate, {1000000, 1}},
         {rate_session, {1000000, 1}},
         {rate_renew, {1000000, 1}},

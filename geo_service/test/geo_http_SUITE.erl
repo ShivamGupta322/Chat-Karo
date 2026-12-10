@@ -102,7 +102,15 @@ listener_supervised_and_restarts(_Config) ->
     true = lists:member(geo_mongo_sup, Ids),
     %% Start order (which_children lists the last child first): the rate table exists before the
     %% membership table, the reconciler and the listener (ADR-026).
-    [geo_mongo_sup, geo_rate, geo_membership, geo_reconcile, geo_account_cleanup, _Listener] =
+    [
+        geo_mongo_sup,
+        geo_rate,
+        geo_membership,
+        geo_reconcile,
+        geo_account_cleanup,
+        geo_room_janitor,
+        _Listener
+    ] =
         lists:reverse(Ids),
     true = is_pid(whereis(geo_rate)),
     true = lists:member({ranch_embedded_sup, geo_http}, Ids) orelse lists:member(geo_http, Ids),

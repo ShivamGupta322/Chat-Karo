@@ -6,6 +6,7 @@
 -module(geo_store).
 
 -export([touch_room/2, touch_room/3, get_room/1]).
+-export([idle_rooms/2, delete_room_if_idle/2, restore_room/1]).
 -export([create_pending_profile/3, activate_profile/1, delete_profile/1, get_profile/1]).
 -export_type([room/0, profile/0]).
 
@@ -70,6 +71,49 @@ get_room(RoomId) ->
         {ok, Doc} -> decode(Doc);
         not_found -> not_found;
         {error, mongo_unavailable} -> {error, mongo_unavailable}
+    end.
+
+%% Rooms last touched before Cutoff (the lastActiveAt index), at most Max; malformed documents are
+%% left out (the TTL index removes them eventually). Used by geo_room_janitor (ADR-028).
+-spec idle_rooms(Cutoff :: erlang:timestamp(), Max :: pos_integer()) ->
+    {ok, [room()]} | {error, mongo_unavailable}.
+idle_rooms(Cutoff, Max) ->
+    Selector = #{<<"lastActiveAt">> => #{<<"$lt">> => Cutoff}},
+    case geo_mongo:find(?ROOMS, Selector, #{}, Max) of
+        {ok, Docs} -> {ok, [Room || D <- Docs, {ok, Room} <- [decode(D)]]};
+        {error, mongo_unavailable} -> {error, mongo_unavailable}
+    end.
+
+%% Delete the room document only if nobody touched it since Cutoff (a locate in between keeps
+%% it): the janitor's claim on the room.
+-spec delete_room_if_idle(RoomId :: binary(), Cutoff :: erlang:timestamp()) ->
+    ok | not_idle | {error, mongo_unavailable | write_failed}.
+delete_room_if_idle(RoomId, Cutoff) ->
+    Selector = #{<<"_id">> => RoomId, <<"lastActiveAt">> => #{<<"$lt">> => Cutoff}},
+    case geo_mongo:delete_one(?ROOMS, Selector) of
+        {ok, #{matched := 0}} -> not_idle;
+        {ok, _} -> ok;
+        {error, mongo_unavailable} -> {error, mongo_unavailable};
+        {error, {write_failed, _}} -> {error, write_failed}
+    end.
+
+%% Put a claimed room's document back unchanged (its MUC room could not be deleted, so the janitor
+%% retries it later). A document that exists again (a locate recreated it) is left alone.
+-spec restore_room(room()) -> ok | {error, mongo_unavailable | write_failed}.
+restore_room(#{
+    id := Id, precision := Precision, created_at := CreatedAt, last_active_at := LastActiveAt
+}) ->
+    Doc = #{
+        <<"_id">> => Id,
+        <<"precision">> => Precision,
+        <<"createdAt">> => CreatedAt,
+        <<"lastActiveAt">> => LastActiveAt
+    },
+    case geo_mongo:insert_one(?ROOMS, Doc) of
+        {ok, _} -> ok;
+        {error, {write_failed, ?DUPLICATE_KEY}} -> ok;
+        {error, mongo_unavailable} -> {error, mongo_unavailable};
+        {error, {write_failed, _}} -> {error, write_failed}
     end.
 
 -spec decode(map()) -> {ok, room()} | {error, bad_document}.

@@ -64,7 +64,16 @@ room_access_test_() ->
         {timeout, 60, fun move_slow_path_accepts_once/0},
         {timeout, 60, fun move_revoke_failure_still_accepted/0},
         fun no_move_never_calls_geo_rate/0,
-        {timeout, 60, fun move_rejection_releases_the_lock/0}
+        {timeout, 60, fun move_rejection_releases_the_lock/0},
+        {timeout, 60, fun revoke_of_retired_room_never_loads_it/0},
+        {timeout, 60, fun revoke_of_unloaded_room_with_document_loads_it/0},
+        {timeout, 60, fun occupants_leave_out_the_owner/0},
+        {timeout, 60, fun occupants_of_unloaded_room_are_none/0},
+        {timeout, 60, fun occupants_failure_logs_atoms/0},
+        {timeout, 60, fun delete_loaded_room/0},
+        {timeout, 60, fun delete_unloaded_room_loads_first/0},
+        {timeout, 60, fun delete_gone_after_load_is_ok/0},
+        {timeout, 60, fun delete_unavailable_is_silent/0}
     ]}.
 
 setup() ->
@@ -90,6 +99,9 @@ log(#{msg := {report, #{event := room_access_failed} = Report}}, _Config) ->
     ok;
 log(#{msg := {report, #{event := room_revoke_failed} = Report}}, _Config) ->
     ets:insert(?TABLE, {revoke, Report}),
+    ok;
+log(#{msg := {report, #{event := room_retire_failed} = Report}}, _Config) ->
+    ets:insert(?TABLE, {retire, Report}),
     ok;
 log(#{msg := {report, #{event := membership_tracking_failed} = Report}}, _Config) ->
     ets:insert(?TABLE, {tracking, Report}),
@@ -552,6 +564,76 @@ move_rejection_releases_the_lock() ->
     {error, {implausible_move, 1}} = geo_room_access:assign(move_ctx(), ?ROOM, ?USER),
     ?assertEqual(release, lists:last(trace())).
 
+%%% Idle room retirement (slice 4d-1, ADR-028) ------------------------------------------
+
+%% Not loaded and no rooms document: the room was retired, the revoke is done without a load.
+revoke_of_retired_room_never_loads_it() ->
+    ok = meck:new(geo_store, []),
+    ok = meck:expect(geo_store, get_room, fun(<<"r_jamvwvbtr7auaq5khghvmatyiy">>) -> not_found end),
+    tstub(#{set_none => [{error, room_not_found}]}),
+    ?assertEqual(ok, geo_room_access:revoke(ctx(), ?OLD, ?USER)),
+    ?assertEqual([set_none], trace()),
+    ?assertEqual(0, meck:num_calls(geo_reconcile, room_loaded, '_')),
+    ?assertEqual([], revokes()).
+
+%% A document (or an unknown answer) keeps the pre-4d-1 load-to-revoke.
+revoke_of_unloaded_room_with_document_loads_it() ->
+    ok = meck:new(geo_store, []),
+    ok = meck:expect(geo_store, get_room, 1, meck:seq([{ok, #{}}, {error, mongo_unavailable}])),
+    tstub(#{set_none => [{error, room_not_found}, ok]}),
+    ?assertEqual(ok, geo_room_access:revoke(ctx(), ?OLD, ?USER)),
+    ?assertEqual([set_none, create_room, configure_room, exit_room, set_none], trace()),
+    ets:delete_all_objects(?TRACE),
+    tstub(#{set_none => [{error, room_not_found}, ok]}),
+    ?assertEqual(ok, geo_room_access:revoke(ctx(), ?OLD, ?USER)),
+    ?assertEqual([set_none, create_room, configure_room, exit_room, set_none], trace()).
+
+occupants_leave_out_the_owner() ->
+    tstub(#{list_occupants => [{ok, [<<"nearby-rooms@chaterl.localhost">>, ?USER]}]}),
+    ?assertEqual({ok, [?USER]}, geo_room_access:occupants(ctx(), ?ROOM)),
+    ?assertMatch([[_, ?ROOM, _]], targs(list_occupants)).
+
+occupants_of_unloaded_room_are_none() ->
+    tstub(#{list_occupants => [{error, room_not_found}]}),
+    ?assertEqual({ok, []}, geo_room_access:occupants(ctx(), ?ROOM)).
+
+occupants_failure_logs_atoms() ->
+    tstub(#{list_occupants => [{error, bad_response}, {error, unavailable}]}),
+    ?assertEqual({error, failed}, geo_room_access:occupants(ctx(), ?ROOM)),
+    ?assertEqual({error, unavailable}, geo_room_access:occupants(ctx(), ?ROOM)),
+    ?assertEqual(
+        [#{event => room_retire_failed, step => list_occupants, reason => bad_response}], retires()
+    ).
+
+delete_loaded_room() ->
+    tstub(#{}),
+    ?assertEqual(ok, geo_room_access:delete_room(ctx(), ?ROOM)),
+    ?assertEqual([delete_room], trace()),
+    ?assertMatch([[_, ?ROOM, _]], targs(delete_room)).
+
+%% deleteRoom works on loaded rooms only: load (create/configure/exit), then delete.
+delete_unloaded_room_loads_first() ->
+    tstub(#{delete_room => [{error, room_not_found}, ok]}),
+    ?assertEqual(ok, geo_room_access:delete_room(ctx(), ?ROOM)),
+    ?assertEqual([delete_room, create_room, configure_room, exit_room, delete_room], trace()),
+    ?assertEqual([], retires()).
+
+delete_gone_after_load_is_ok() ->
+    tstub(#{delete_room => [{error, room_not_found}, {error, room_not_found}]}),
+    ?assertEqual(ok, geo_room_access:delete_room(ctx(), ?ROOM)).
+
+delete_unavailable_is_silent() ->
+    tstub(#{delete_room => [{error, unavailable}, {error, bad_response}]}),
+    ?assertEqual({error, unavailable}, geo_room_access:delete_room(ctx(), ?ROOM)),
+    ?assertEqual({error, failed}, geo_room_access:delete_room(ctx(), ?ROOM)),
+    ?assertEqual(
+        [#{event => room_retire_failed, step => delete_room, reason => bad_response}], retires()
+    ).
+
+retires() ->
+    timer:sleep(20),
+    [Report || {retire, Report} <- ets:tab2list(?TABLE)].
+
 ctx() ->
     #{
         admin => #{},
@@ -606,7 +688,9 @@ tstub(Answers) ->
         exit_room => [ok],
         register_user => [ok],
         check_move => [ok],
-        accept_move => [ok]
+        accept_move => [ok],
+        list_occupants => [{ok, []}],
+        delete_room => [ok]
     },
     All = maps:merge(Defaults, Answers),
     true = ets:insert(?TRACE, [{{answers, F}, Seq} || {F, Seq} <- maps:to_list(All)]),
@@ -622,7 +706,9 @@ tstub(Answers) ->
             {geo_xmpp_admin, create_room, 5},
             {geo_xmpp_admin, configure_room, 3},
             {geo_xmpp_admin, exit_room, 5},
-            {geo_xmpp_admin, register_user, 5}
+            {geo_xmpp_admin, register_user, 5},
+            {geo_xmpp_admin, list_occupants, 3},
+            {geo_xmpp_admin, delete_room, 3}
         ]
     ),
     case whereis(geo_rate_meck) of

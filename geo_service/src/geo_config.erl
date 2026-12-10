@@ -24,7 +24,8 @@
     parse_admin_user/1,
     parse_admin_password/1
 ]).
--export([reconcile/0, account_cleanup/0]).
+-export([reconcile/0, account_cleanup/0, room_janitor/0]).
+-export_type([room_janitor_cfg/0]).
 -export([rate/0, parse_trusted_proxies/1]).
 -export_type([
     listen/0,
@@ -38,6 +39,7 @@
     rate_key/0
 ]).
 
+-type room_janitor_cfg() :: #{idle_ms := pos_integer(), interval_ms := pos_integer()}.
 -type listen() :: #{ip := inet:ip4_address(), port := inet:port_number()}.
 %% "host:port" strings, as the mongodb driver wants them.
 -type mongo_seed() :: {single, string()} | {rs, binary(), [string(), ...]}.
@@ -446,6 +448,23 @@ account_cleanup() ->
             end;
         _ ->
             {error, {bad_config, account_cleanup_delays_ms}}
+    end.
+
+%% Idle room retirement (ADR-028, geo_room_janitor). room_idle_ms: 1 min .. 6 days (the rooms TTL
+%% index, 7 days, must stay the longer backstop); default 24 h. room_janitor_interval_ms: 1 s .. 1 day;
+%% default 10 min. Defaults in geo_service.app.src, repeated here.
+-spec room_janitor() ->
+    {ok, room_janitor_cfg()} | {error, {bad_config, room_idle_ms | room_janitor_interval_ms}}.
+room_janitor() ->
+    Get = fun(Key, Default) -> application:get_env(geo_service, Key, Default) end,
+    case int_in(Get(room_idle_ms, 86400000), 60000, 518400000) of
+        {ok, Idle} ->
+            case int_in(Get(room_janitor_interval_ms, 600000), 1000, 86400000) of
+                {ok, Interval} -> {ok, #{idle_ms => Idle, interval_ms => Interval}};
+                error -> {error, {bad_config, room_janitor_interval_ms}}
+            end;
+        error ->
+            {error, {bad_config, room_idle_ms}}
     end.
 
 %%% Rate limits (ADR-026) ----------------------------------------------------------------

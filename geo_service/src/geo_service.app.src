@@ -10,7 +10,8 @@
         geo_rate,
         geo_membership,
         geo_reconcile,
-        geo_account_cleanup
+        geo_account_cleanup,
+        geo_room_janitor
     ]},
     {mod, {geo_service_app, []}},
     {applications, [
@@ -36,6 +37,11 @@
         %% Sign-up orphan cleanup (ADR-027, slice 4c-2): intervals between the delayed removeUser
         %% attempts; validated by geo_config:account_cleanup/0. Not in sys.config.src.
         {account_cleanup_delays_ms, [30000, 90000]},
+        %% Idle room retirement (ADR-028, slice 4d-1): a room nobody located into for room_idle_ms is
+        %% deleted (with its MAM); the janitor looks every room_janitor_interval_ms. Validated by
+        %% geo_config:room_janitor/0. Not in sys.config.src.
+        {room_idle_ms, 86400000},
+        {room_janitor_interval_ms, 600000},
         %% Rate limits and the impossible-jump check (ADR-026). {Capacity, MsPerToken}; validated by
         %% geo_config:rate/0. Not in sys.config.src (only trusted_proxies is, via GEO_TRUSTED_PROXIES).
         {rate_locate, {10, 5000}},

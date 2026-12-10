@@ -990,3 +990,60 @@ account_cleanup_default_matches_the_app_file_test() ->
     {ok, [{application, geo_service, Props}]} = file:consult(app_src()),
     Env = proplists:get_value(env, Props),
     ?assertEqual([30000, 90000], proplists:get_value(account_cleanup_delays_ms, Env)).
+
+%%% room_janitor() (slice 4d-1) -------------------------------------------------------------
+
+room_janitor_test_() ->
+    Keys = [room_idle_ms, room_janitor_interval_ms],
+    {foreach, fun() -> [{K, application:get_env(geo_service, K)} || K <- Keys] end,
+        fun restore_env/1,
+        [
+            fun(_) ->
+                unset(room_idle_ms),
+                unset(room_janitor_interval_ms),
+                ?_assertEqual(
+                    {ok, #{idle_ms => 86400000, interval_ms => 600000}}, geo_config:room_janitor()
+                )
+            end,
+            fun(_) ->
+                set(room_idle_ms, 60000),
+                set(room_janitor_interval_ms, 1000),
+                ?_assertEqual(
+                    {ok, #{idle_ms => 60000, interval_ms => 1000}}, geo_config:room_janitor()
+                )
+            end,
+            fun(_) ->
+                set(room_idle_ms, 518400000),
+                set(room_janitor_interval_ms, 86400000),
+                ?_assertEqual(
+                    {ok, #{idle_ms => 518400000, interval_ms => 86400000}},
+                    geo_config:room_janitor()
+                )
+            end
+        ] ++
+            [
+                fun(_) ->
+                    unset(room_janitor_interval_ms),
+                    set(room_idle_ms, V),
+                    ?_assertEqual({error, {bad_config, room_idle_ms}}, geo_config:room_janitor())
+                end
+             || V <- [59999, 518400001, 0, -1, 1.5, "86400000", undefined]
+            ] ++
+            [
+                fun(_) ->
+                    unset(room_idle_ms),
+                    set(room_janitor_interval_ms, V),
+                    ?_assertEqual(
+                        {error, {bad_config, room_janitor_interval_ms}}, geo_config:room_janitor()
+                    )
+                end
+             || V <- [999, 86400001, 0, 2.0, "600000"]
+            ]}.
+
+%% The idle window must stay shorter than the rooms TTL index (7 days), which is the backstop.
+room_janitor_default_matches_the_app_file_test() ->
+    {ok, [{application, geo_service, Props}]} = file:consult(app_src()),
+    Env = proplists:get_value(env, Props),
+    ?assertEqual(86400000, proplists:get_value(room_idle_ms, Env)),
+    ?assertEqual(600000, proplists:get_value(room_janitor_interval_ms, Env)),
+    ?assert(proplists:get_value(room_idle_ms, Env) < 7 * 24 * 3600 * 1000).

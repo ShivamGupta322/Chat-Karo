@@ -162,11 +162,11 @@ Carry-forward from 4c (ADR-027):
   `geo_session.erl:11-13`; (4) optionally a longer register timeout. Rejected: a `listUsers` x `profiles` sweep (O(all users), races
   in-flight sign-ups).
 - Occupancy race: a user who rejoins between the occupancy read and `set_none` sees "removed" and is recovered by the ADR-020 path.
-- An inert membership in a room that is never loaded again stays in Postgres until 4d-1 (idle room retirement).
+- ~~An inert membership in a room that is never loaded again stays in Postgres until 4d-1~~ RESOLVED by 4d-1 (ADR-028): the janitor deletes the room with its affiliations.
 - A permanently failing revoke is retried every tick (one `room_revoke_failed` per minute); more than 512 such rows could crowd out
-  healthy candidates in a tick's window query. 4d-1 must drop such rooms from the tracker (after an idle `deleteRoom`,
-  load-to-revoke would recreate the room).
-- `listRooms` N+1 SQL every 15 min (periodic sweep), bounded by 4d-1.
+  healthy candidates in a tick's window query. ~~4d-1 must drop such rooms from the tracker~~ RESOLVED by 4d-1 (ADR-028 D4: a revoke
+  of a retired room is done without loading it).
+- `listRooms` N+1 SQL every 15 min (periodic sweep), now bounded by 4d-1 to rooms active in the last 24 h.
 - Re-arm of the periodic sweep, `expire_now`/`sweep_now` replies and `membership_expiry_done` wait for the queue to drain; `oldest/1`
   copies the table each tick while over the cap; pending retries load an unloaded room every tick (`revoke/3`).
 - Restart order is irrelevant for correctness; restart MongooseIM first (and wait for healthy) only to reproduce the IQ-restore bypass.
@@ -176,7 +176,7 @@ Carry-forward from 4c (ADR-027):
 
 ## Phase 4 — Room lifecycle & movement
 - Decisions (user, 2026-12-06): **P4-1-A** no per-cell geo_room processes (see item 1); **P4-2-A** slice order 4a → 4b (geo_rate +
-  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a, 4b, 4c and 4c-2 done; next 4d-1. Plan:
+  impossible-jump) → 4c (membership expiry) → 4d-1 (idle room retirement) → 4d-2 (MAM 24 h purge). 4a, 4b, 4c, 4c-2 and 4d-1 done; next 4d-2 (MAM 24 h purge for active rooms). Plan:
   `.claude/plans/phase-4-breakdown.md`.
 - [ ] `geo_room` process per active cell with idle shutdown under `geo_room_sup` — superseded by P4-1-A: no per-cell processes;
       single supervised workers + a room-keyed lock (ADR-025 with the first server slice that needs it)
@@ -184,7 +184,8 @@ Carry-forward from 4c (ADR-027):
 - [x] `geo_rate`: token bucket + impossible-jump rejection; `geo_rate` also limits POST /api/session and POST /api/session/renew per client IP (trusted-proxy XFF) (slice 4b, ADR-025/026; live-verified 2026-12-06)
 - [x] Membership lifecycle: expiry 30 min after the user leaves the room (occupants never expired), periodic 15-min reconcile sweep, membership table cap, ghost reaping in 60 s via mod_ping 30/15 (slice 4c, ADR-027; live-verified 2026-12-07)
 - [x] Sign-up orphan accounts: log the register rollback and retry the cleanup (slice 4c-2, ADR-027 addendum; 2026-12-09)
-- [ ] Ephemeral history: MAM limited to last 24 h; idle rooms TTL'd in MongoDB
+- [x] Idle room retirement: rooms nobody located into for 24 h and nobody is in are deleted with their history (slice 4d-1, ADR-028; 2026-12-09)
+- [ ] Ephemeral history: MAM limited to last 24 h for active rooms (slice 4d-2)
 - **Demo:** walk (or drag the dev pin) across cells and watch rooms switch
 
 ## Phase 5 — Differentiators
@@ -209,3 +210,9 @@ Carry-forward from 4c (ADR-027):
 - [ ] Pinned messages / polls
 - [ ] Neighbour-cell reading mode
 - [ ] Federation between two MongooseIM nodes
+
+Carry-forward from 4d-1 (ADR-028):
+- Grant/delete race (milliseconds before `deleteRoom`) kicks the occupant without 110/321: the client shows "removed"; consider a
+  client copy for a destroyed room if it is ever seen live.
+- MUC rooms without a Mongo document (TTL while the janitor was down 6+ days, key rotation) are not found by the janitor.
+- No room-keyed lock (ADR-028 D5 deviates from ADR-025); revisit only if the race is seen in practice.

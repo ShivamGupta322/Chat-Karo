@@ -15,6 +15,7 @@
     insert_one/2,
     delete_one/2,
     find_one/3,
+    find/4,
     classify_write/1
 ]).
 -export_type([write_result/0, write_error/0]).
@@ -145,6 +146,28 @@ find_one(Collection, Selector, Projector) ->
     case guarded(fun() -> mongo_api:find_one(?TOPOLOGY, Collection, Selector, Projector) end) of
         Doc when is_map(Doc), map_size(Doc) > 0 -> {ok, Doc};
         undefined -> not_found;
+        _ -> {error, mongo_unavailable}
+    end.
+
+%% At most Limit documents matching Selector (no order). The cursor is drained and closed here.
+-spec find(binary(), map(), map(), pos_integer()) -> {ok, [map()]} | {error, mongo_unavailable}.
+find(Collection, Selector, Projector, Limit) when is_integer(Limit), Limit > 0 ->
+    Result = guarded(fun() ->
+        case mongo_api:find(?TOPOLOGY, Collection, Selector, Projector, 0, Limit) of
+            {ok, Cursor} ->
+                try
+                    mc_cursor:take(Cursor, Limit, ?CALL_TIMEOUT)
+                after
+                    mc_cursor:close(Cursor)
+                end;
+            [] ->
+                [];
+            _ ->
+                {error, mongo_unavailable}
+        end
+    end),
+    case Result of
+        Docs when is_list(Docs) -> {ok, [D || D <- Docs, is_map(D)]};
         _ -> {error, mongo_unavailable}
     end.
 

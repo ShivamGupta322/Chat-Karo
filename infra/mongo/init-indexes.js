@@ -14,12 +14,14 @@ function ensureCollection(name) {
 
 // rooms — one per cell that has been active. _id = "r_" + 26 base32 chars (opaque, ADR-023);
 // no location fields: { _id, precision, createdAt, lastActiveAt }.
+// geo_room_janitor retires rooms idle for 24 h (ADR-028) using the lastActiveAt index; the TTL below is
+// only the backstop for documents the janitor missed (it must stay longer than room_idle_ms).
 // An existing dev DB still has the old center_2dsphere index: drop it once with
 //   db.rooms.dropIndex("center_2dsphere")
 ensureCollection("rooms");
 d.rooms.createIndex(
   { lastActiveAt: 1 },
-  { name: "lastActiveAt_ttl", expireAfterSeconds: 7 * 24 * 3600 } // idle rooms removed after 7 days
+  { name: "lastActiveAt_ttl", expireAfterSeconds: 7 * 24 * 3600 } // backstop: documents removed after 7 days
 );
 
 // places — seeded points of interest

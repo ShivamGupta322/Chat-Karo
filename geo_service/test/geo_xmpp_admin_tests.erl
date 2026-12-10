@@ -392,6 +392,22 @@ parse_exit_room_test_() ->
         | common_failures(Parse)
     ].
 
+parse_delete_room_test_() ->
+    Parse = fun geo_xmpp_admin:parse_delete_room/2,
+    [
+        ?_assertEqual(ok, Parse(200, muc_ok(<<"deleteRoom">>, <<"Room removed successfully">>))),
+        ?_assertEqual({error, room_not_found}, Parse(200, muc_error(<<"room_not_found">>))),
+        ?_assertEqual({error, bad_response}, Parse(200, muc_ok(<<"deleteRoom">>, null)))
+        | common_failures(Parse)
+    ].
+
+delete_room_request_test() ->
+    {_Url, _Headers, "application/json", Body} =
+        geo_xmpp_admin:delete_room_request(?ADMIN, ?ROOM),
+    #{<<"query">> := Query, <<"variables">> := Vars} = json:decode(Body),
+    ?assertNotEqual(nomatch, binary:match(Query, <<"deleteRoom(room: $room, reason: $reason)">>)),
+    ?assertEqual(#{<<"room">> => ?ROOM, <<"reason">> => <<"idle">>}, Vars).
+
 %%% Read queries (ADR-022) ------------------------------------------------------------------
 
 -define(LIST_ROOMS_DOC, <<

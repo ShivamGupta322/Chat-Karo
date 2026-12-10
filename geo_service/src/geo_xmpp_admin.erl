@@ -12,7 +12,7 @@
 -module(geo_xmpp_admin).
 
 -export([register_user/4, register_user/5, remove_user/3, check_password/3]).
--export([set_member/4, set_none/4, create_room/5, configure_room/3, exit_room/5]).
+-export([set_member/4, set_none/4, create_room/5, configure_room/3, exit_room/5, delete_room/3]).
 -export([list_rooms/4, list_members/3, list_occupants/3]).
 -export([start_http_profile/0]).
 -export([
@@ -27,11 +27,13 @@
     create_room_request/4,
     configure_room_request/2,
     exit_room_request/4,
+    delete_room_request/2,
     parse_set_member/2,
     parse_set_none/2,
     parse_create_room/3,
     parse_configure_room/2,
     parse_exit_room/2,
+    parse_delete_room/2,
     list_rooms_request/3,
     list_members_request/2,
     list_occupants_request/2,
@@ -88,6 +90,12 @@
 -define(LIST_MEMBERS_QUERY, <<
     "query ListAffiliations($room: BareJID!) "
     "{ muc { listRoomAffiliations(room: $room) { jid affiliation } } }"
+>>).
+%% Loaded rooms only: an unloaded room answers room_not_found (verified on 6.2.1). Destroying a
+%% room also deletes its MAM archive (mod_mam_muc forget_room, ADR-020 finding 9).
+-define(DELETE_ROOM_QUERY, <<
+    "mutation DeleteRoom($room: BareJID!, $reason: String) "
+    "{ muc { deleteRoom(room: $room, reason: $reason) } }"
 >>).
 -define(LIST_OCCUPANTS_QUERY, <<
     "query ListOccupants($room: BareJID!) { muc { listRoomUsers(room: $room) { jid } } }"
@@ -211,6 +219,20 @@ exit_room(Admin, RoomJid, FullJid, Nick, Timeout) ->
     log_failure(Result, Sent),
     Result.
 
+%% Destroy a loaded room (its affiliations and MAM go with it). Occupants get an unavailable
+%% presence; geo_room_janitor only calls this for rooms it found empty (ADR-028).
+-spec delete_room(admin(), RoomJid :: binary(), Timeout :: pos_integer()) ->
+    ok | {error, room_error()}.
+delete_room(Admin, RoomJid, Timeout) ->
+    Sent = send(delete_room_request(Admin, RoomJid), Timeout),
+    Result =
+        case Sent of
+            {ok, {Status, Body}} -> parse_delete_room(Status, Body);
+            error -> {error, unavailable}
+        end,
+    log_failure(Result, Sent),
+    Result.
+
 %% The bare JIDs of the loaded rooms of the MUC domain that FromJid may see (ADR-022).
 -spec list_rooms(admin(), MucDomain :: binary(), FromJid :: binary(), Timeout :: pos_integer()) ->
     {ok, [RoomJid :: binary()]} | {error, unavailable | unauthorized | bad_response}.
@@ -288,6 +310,10 @@ configure_room_request(Admin, RoomJid) ->
 exit_room_request(Admin, RoomJid, FullJid, Nick) ->
     Variables = #{<<"room">> => RoomJid, <<"user">> => FullJid, <<"nick">> => Nick},
     request(Admin, ?EXIT_ROOM_QUERY, Variables).
+
+-spec delete_room_request(admin(), binary()) -> request().
+delete_room_request(Admin, RoomJid) ->
+    request(Admin, ?DELETE_ROOM_QUERY, #{<<"room">> => RoomJid, <<"reason">> => <<"idle">>}).
 
 -spec list_rooms_request(admin(), binary(), binary()) -> request().
 list_rooms_request(Admin, MucDomain, FromJid) ->
@@ -468,6 +494,23 @@ parse_exit_room(200, Body) ->
             {error, bad_response}
     end;
 parse_exit_room(Status, _Body) ->
+    status_error(Status).
+
+%% 200 + a string result -> ok; errors[0].extensions.code room_not_found -> room_not_found.
+-spec parse_delete_room(Status :: non_neg_integer(), Body :: binary()) ->
+    ok | {error, room_error()}.
+parse_delete_room(200, Body) ->
+    case decode(Body) of
+        {ok, #{<<"data">> := #{<<"muc">> := #{<<"deleteRoom">> := Result}}}} when
+            is_binary(Result)
+        ->
+            ok;
+        {ok, Decoded} ->
+            room_code(error_code(Decoded));
+        error ->
+            {error, bad_response}
+    end;
+parse_delete_room(Status, _Body) ->
     status_error(Status).
 
 %% 200 + data.muc.listRooms.rooms a list of #{jid} -> the jids (rooms null -> []); any malformed

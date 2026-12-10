@@ -15,6 +15,7 @@ start(_Type, _Args) ->
         {ok, Reconcile} ?= geo_config:reconcile(),
         {ok, Rate} ?= geo_config:rate(),
         {ok, CleanupDelays} ?= geo_config:account_cleanup(),
+        {ok, Janitor} ?= geo_config:room_janitor(),
         %% The redaction filter must be in place before anything that holds the password starts.
         ok = geo_log_redact:install(secrets(Mongo, Session)),
         ok ?= geo_xmpp_admin:start_http_profile(),
@@ -27,7 +28,8 @@ start(_Type, _Args) ->
             session => Session,
             reconcile => Reconcile,
             rate => Rate,
-            cleanup_delays_ms => CleanupDelays
+            cleanup_delays_ms => CleanupDelays,
+            room_janitor => Janitor
         })
     else
         {error, {bad_config, Key}} = Failure ->

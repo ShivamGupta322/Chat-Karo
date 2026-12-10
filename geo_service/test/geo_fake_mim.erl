@@ -24,6 +24,9 @@
 %%   list_503      listRooms / listRoomAffiliations / listRoomUsers answer 503 (reads fail, the
 %%                 rest as ok)
 %%   users_garbage listRoomUsers answers 200 with a non-JSON body (the rest as ok)
+%%   delete_503    deleteRoom answers 503 (the rest as ok)
+%% deleteRoom (ADR-028) destroys a loaded room with its affiliations and occupants, like the real
+%% server; an unloaded room answers room_not_found. is_loaded/1 tells whether a room is loaded.
 %% Read operations (ADR-022, like the real server they see loaded rooms only): listRooms lists
 %% the loaded rooms (whatever `from` is); listRoomAffiliations answers the owner nearby-rooms@<domain>
 %% as OWNER plus every {aff, Room, User} as MEMBER, or room_not_found when the room is not loaded;
@@ -44,6 +47,7 @@
 -export([start/0, stop/0, port/0, stop_listener/0, start_listener/1]).
 -export([set_mode/1, reset/0, reset_calls/0, calls/0, forget_user/1, affs/1, account_count/0]).
 -export([put_aff/2, load_room/1, set_occupant/2, del_occupant/2, occupants/1, clear_state/0]).
+-export([is_loaded/1]).
 
 -export([put_secret/1, secrets/0, log_event/1, log_events/0]).
 -export([init/2]).
@@ -255,7 +259,8 @@ operation(Query) ->
         {<<"exitRoom">>, exit},
         {<<"listRooms">>, list_rooms},
         {<<"listRoomAffiliations">>, list_affs},
-        {<<"listRoomUsers">>, list_users}
+        {<<"listRoomUsers">>, list_users},
+        {<<"deleteRoom">>, delete_room}
     ],
     case [Op || {Name, Op} <- Names, binary:match(Query, Name) =/= nomatch] of
         [set_member] ->
@@ -289,6 +294,18 @@ respond({slow_for, Slow}, Op, #{<<"user">> := Slow} = Vars, Req) when
 ->
     timer:sleep(?SLOW_MS),
     respond(ok, Op, Vars, Req);
+respond(delete_503, delete_room, _Vars, Req) ->
+    cowboy_req:reply(503, #{}, <<"upstream unavailable">>, Req);
+respond(_Mode, delete_room, #{<<"room">> := Room}, Req) ->
+    case ets:lookup(?TABLE, {room, Room}) of
+        [] ->
+            reply(200, gql_error(<<"room_not_found">>), Req);
+        [_] ->
+            true = ets:delete(?TABLE, {room, Room}),
+            true = ets:match_delete(?TABLE, {{aff, Room, '_'}, '_'}),
+            true = ets:match_delete(?TABLE, {{occupant, Room, '_'}, '_'}),
+            reply(200, muc_data(<<"deleteRoom">>, <<"Room removed successfully">>), Req)
+    end;
 respond(none_503, set_none, _Vars, Req) ->
     cowboy_req:reply(503, #{}, <<"upstream unavailable">>, Req);
 respond(slow_member, set_member, Vars, Req) ->
@@ -427,6 +444,10 @@ respond(_Mode, remove, #{<<"user">> := Jid}, Req) ->
     end;
 respond(_Mode, _Op, _Vars, Req) ->
     cowboy_req:reply(400, #{}, <<"unexpected">>, Req).
+
+-spec is_loaded(binary()) -> boolean().
+is_loaded(Room) ->
+    ets:member(?TABLE, {room, Room}).
 
 %% Revoking a membership kicks the user's occupants (status 321).
 kick(Room, User) ->
