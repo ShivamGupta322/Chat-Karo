@@ -30,13 +30,13 @@ const API_LEAF = {
   message: 'src/api/ is a leaf: it imports nothing from the rest of the app.',
 };
 const API_LOCATE = {
-  group: ['**/api/locate', '**/api/locate.*'],
+  group: ['**/api/locate', '**/api/locate.*', '**/api/places', '**/api/places.*'],
   message:
-    'Only src/geo/ and src/main.tsx may import api/locate: a location leaves geo/ only through it.',
+    'Only src/geo/ and src/main.tsx may import api/locate and api/places: a location leaves geo/ only through them.',
 };
 const API_LOCATE_SIBLING = {
-  group: ['./locate', './locate.*'],
-  message: 'api/locate is never re-exported: only src/geo/ and src/main.tsx import it directly.',
+  group: ['./locate', './locate.*', './places', './places.*'],
+  message: 'api/locate and api/places are never re-exported: only src/geo/ and src/main.tsx import them directly.',
 };
 const GEO_STATE = {
   group: ['**/geo', '**/geo/*'],

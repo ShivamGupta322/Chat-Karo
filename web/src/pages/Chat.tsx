@@ -6,7 +6,7 @@ import { Composer } from "../components/Composer";
 import { HistoryStatus } from "../components/HistoryStatus";
 import { MessageList } from "../components/MessageList";
 import { OccupantList } from "../components/OccupantList";
-import { DevLocationPicker, useArea, useEnteredNotice, useRoomAssignment } from "../geo";
+import { DevLocationPicker, useArea, useEnteredNotice, usePlaceNames, useRoomAssignment } from "../geo";
 import { useRoomStore } from "../state/room";
 import { useSessionStore } from "../state/session";
 import { ACCESS_FAILURES, useAccessRecovery } from "../state/useAccessRecovery";
@@ -44,6 +44,8 @@ export function Chat({
     refresh,
   } = useRoomAssignment(cell);
   const entered = useEnteredNotice(assignment);
+  const pending = area.state.status === "located" ? area.state.pending : null;
+  const placeNames = usePlaceNames(cell?.geohash ?? null, pending?.geohash ?? null);
   // A string: useAreaRoom's effect deps compare it by value, so it is stable per room.
   const desiredRoomJid = assignment.room?.jid ?? null;
   const { retry } = useAreaRoom(client, desiredRoomJid, nickname);
@@ -60,7 +62,9 @@ export function Chat({
   const current = room.roomJid !== null && room.roomJid === desiredRoomJid;
   const joined = current && room.status === "joined";
   // The room's own cell, so the label stays correct while a switch is pending.
-  const label = assignment.room ? AREA_TEXT.areaLabel(assignment.room.cell) : "";
+  const label = assignment.room
+    ? AREA_TEXT.placeLabel(assignment.room.cell, placeNames(assignment.room.cell))
+    : "";
   const reconnecting = connection.status === "reconnecting";
   // geo_service took the membership away because the user moved (ADR-021). While the new room is
   // being assigned that is part of moving, not a failure: no button, nothing to retry.
@@ -155,6 +159,7 @@ export function Chat({
             area={area.state}
             assignment={assignment}
             entered={entered}
+            placeNames={placeNames}
             range={area.range}
             onRangeChange={area.setRange}
             onRetryAssign={retryAssign}

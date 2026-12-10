@@ -82,6 +82,7 @@ describe('architecture boundaries', { timeout: 60_000 }, () => {
       ['a page', 'src/pages/F.tsx', "import { createLocateApi } from '../api/locate';"],
       ['xmpp', 'src/xmpp/client.ts', "import { createLocateApi } from '../api/locate';"],
       ['App.tsx', 'src/App.tsx', "import { createLocateApi } from './api/locate';"],
+      ['a component (places)', 'src/components/F.tsx', "import { createPlacesApi } from '../api/places';"],
     ])('importing api/locate from %s -> no-restricted-imports', async (_name, rel, code) => {
       expect(await rulesFor(rel, code)).toContain('no-restricted-imports');
     });

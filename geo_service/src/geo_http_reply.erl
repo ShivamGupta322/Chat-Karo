@@ -1,6 +1,6 @@
 -module(geo_http_reply).
 
--export([json/3, json_ordered/3, error_reply/4, rate_limited/2, implausible_move/2]).
+-export([json/3, json_ordered/3, error_reply/4, unauthorized/2, rate_limited/2, implausible_move/2]).
 
 -spec json(cowboy:http_status(), map(), cowboy_req:req()) -> cowboy_req:req().
 json(Status, Body, Req) ->
@@ -16,6 +16,13 @@ json_ordered(Status, Pairs, Req) ->
 -spec error_reply(cowboy:http_status(), binary(), binary(), cowboy_req:req()) -> cowboy_req:req().
 error_reply(Status, Code, Message, Req) ->
     json(Status, #{<<"error">> => Code, <<"message">> => Message}, Req).
+
+-spec unauthorized(missing | invalid, cowboy_req:req()) -> cowboy_req:req().
+unauthorized(Why, Req0) ->
+    Req = cowboy_req:set_resp_header(
+        <<"www-authenticate">>, geo_http_auth:www_authenticate(Why), Req0
+    ),
+    error_reply(401, <<"unauthorized">>, <<"A valid bearer token is required.">>, Req).
 
 %% 429: a token bucket is empty (ADR-026). Seconds is the retry-after value.
 -spec rate_limited(pos_integer(), cowboy_req:req()) -> cowboy_req:req().

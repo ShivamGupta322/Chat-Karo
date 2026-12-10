@@ -8,6 +8,8 @@ export interface AreaPanelProps {
   assignment: RoomAssignment;
   /** The area code to announce as "You entered ...", or null (useEnteredNotice). */
   entered: string | null;
+  /** The known place names of a cell, most prominent first (usePlaceNames). */
+  placeNames?: (geohash: string) => readonly string[];
   range: AreaRange;
   onRangeChange: (range: AreaRange) => void;
   onShare: () => void;
@@ -47,6 +49,7 @@ function describe(
   assignment: RoomAssignment,
   devHint: boolean,
   entered: string | null,
+  labelOf: (geohash: string) => string,
 ): { text: string; action: Action } {
   switch (area.status) {
     case 'checking':
@@ -71,16 +74,16 @@ function describe(
     case 'located':
       if (assignment.status === 'failed') return describeFailure(assignment.reason);
       if (assignment.status === 'assigning') {
-        return { text: AREA_TEXT.assigning(AREA_TEXT.areaLabel(area.cell.geohash)), action: null };
+        return { text: AREA_TEXT.assigning(labelOf(area.cell.geohash)), action: null };
       }
       if (area.pending !== null) {
         return {
-          text: AREA_TEXT.movingInto(AREA_TEXT.areaLabel(area.pending.geohash)),
+          text: AREA_TEXT.movingInto(labelOf(area.pending.geohash)),
           action: null,
         };
       }
       if (entered !== null) {
-        return { text: AREA_TEXT.entered(AREA_TEXT.areaLabel(entered)), action: null };
+        return { text: AREA_TEXT.entered(labelOf(entered)), action: null };
       }
       return area.moved
         ? { text: AREA_TEXT.moved, action: 'switch' }
@@ -88,10 +91,13 @@ function describe(
   }
 }
 
+const noPlaces = (): readonly string[] => [];
+
 export function AreaPanel({
   area,
   assignment,
   entered,
+  placeNames = noPlaces,
   range,
   onRangeChange,
   onShare,
@@ -101,7 +107,10 @@ export function AreaPanel({
 }: AreaPanelProps): React.JSX.Element {
   const panelRef = useRef<HTMLElement>(null);
   const actionFocused = useRef(false);
-  const { text, action } = describe(area, assignment, devHint, entered);
+  const { text, action } = describe(area, assignment, devHint, entered, (geohash) =>
+    AREA_TEXT.placeLabel(geohash, placeNames(geohash)),
+  );
+  const places = area.status === 'located' ? placeNames(area.cell.geohash) : [];
   const hadAction = useRef(false);
 
   // When the focused action button goes away (e.g. after tapping "Share my location"), keep keyboard users here.
@@ -135,13 +144,18 @@ export function AreaPanel({
       </h2>
       {area.status === 'located' && (
         <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
-          <strong className="font-semibold">{AREA_TEXT.areaLabel(area.cell.geohash)}</strong>
+          <strong className="font-semibold">
+            {AREA_TEXT.placeLabel(area.cell.geohash, places)}
+          </strong>
           {area.source === 'dev-pin' && (
             <span className="rounded-full bg-surface-sunken px-2 py-0.5 text-xs text-ink-muted">
               {AREA_TEXT.testSpotBadge}
             </span>
           )}
         </p>
+      )}
+      {places.length > 1 && (
+        <p className="m-0 text-xs text-ink-muted">{AREA_TEXT.alsoHere(places.slice(1))}</p>
       )}
       <div role="status" className="m-0 text-sm text-ink-muted">
         {text}

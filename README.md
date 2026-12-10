@@ -84,6 +84,13 @@ Errors: `401` (missing or invalid token, with `www-authenticate`), `400 invalid_
 While `npm run dev` is running, the same API is reachable same-origin at `http://localhost:5173/api/...` (Vite proxies
 `/api/` to geo_service on `127.0.0.1:GEO_HTTP_PORT`). Never paste the response into issues or logs: it holds a password.
 
+Rooms are named after places ("Central Library"). Edit the list in `infra/mongo/seed-places.js`, then load it:
+
+```bash
+MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl /docker-entrypoint-initdb.d/init-indexes.js
+MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl /docker-entrypoint-initdb.d/seed-places.js
+```
+
 geo_service integration tests (`cd geo_service && rebar3 ct`) need the dev MongoDB up on `127.0.0.1:27018`
 (override with `GEO_CT_MONGO_HOSTS`); they only use the database `chaterl_ct`. To (re-)apply the collection indexes to
 a running Mongo (idempotent; needed once on Atlas):

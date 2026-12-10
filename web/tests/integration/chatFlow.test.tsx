@@ -13,8 +13,14 @@ import {
   type Timers,
 } from '../../src/api';
 import { createLocateApi } from '../../src/api/locate';
+import { createPlacesApi } from '../../src/api/places';
 import { App } from '../../src/App';
-import { RoomAssignerProvider, createRoomAssigner } from '../../src/geo';
+import {
+  PlacesProvider,
+  RoomAssignerProvider,
+  createPlaceDirectory,
+  createRoomAssigner,
+} from '../../src/geo';
 import { DWELL_MS } from '../../src/geo/hysteresis';
 import { initialIdentityState, useIdentityStore } from '../../src/state/identity';
 import { IdentityProvider } from '../../src/state/IdentityProvider';
@@ -155,7 +161,7 @@ function manualTimers(): Timers & { advance(ms: number): Promise<void> } {
 
 interface MountOptions {
   stored?: boolean;
-  routes?: Partial<Record<'/api/session' | '/api/session/renew' | '/api/locate', Route>>;
+  routes?: Partial<Record<'/api/session' | '/api/session/renew' | '/api/locate' | '/api/places', Route>>;
   client?: Partial<Parameters<typeof createXmppClient>[1]>;
   failStorageWrites?: boolean;
 }
@@ -267,7 +273,13 @@ describe('chat flow', () => {
       <XmppProvider client={client}>
         <IdentityProvider controller={controller}>
           <RoomAssignerProvider assigner={assigner}>
-            <App mapTileUrl={null} />
+            {o.routes?.['/api/places'] === undefined ? (
+              <App mapTileUrl={null} />
+            ) : (
+              <PlacesProvider directory={createPlaceDirectory(createPlacesApi({ http, tokens }))}>
+                <App mapTileUrl={null} />
+              </PlacesProvider>
+            )}
           </RoomAssignerProvider>
         </IdentityProvider>
       </XmppProvider>,
@@ -834,6 +846,32 @@ describe('chat flow', () => {
         BODY_AREA,
         BODY_A,
       ]);
+    }, 20_000);
+
+    it('names the room after its place, and other rooms keep their code (ADR-031)', async () => {
+      const { t, requests } = mountApp({
+        stored: true,
+        routes: {
+          '/api/places': (req) => {
+            const { cell } = JSON.parse(req.body) as { cell: string };
+            const names = cell === 'u4pruyd' ? ['Central Library', 'Reading Room'] : [];
+            return reply(200, { cell, places: names.map((name) => ({ name, kind: 'library' })) });
+          },
+        },
+      });
+      await signInAndJoin(t);
+      expect(screen.getByText(/You're in/)).toHaveTextContent("You're in Central Library as alice");
+      expect(screen.getByText('Also here: Reading Room')).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain('u4pruyd');
+
+      await pickSpotB();
+      act(() => {
+        t.pushStanza(presence('alice', ['110'], undefined, CELL_ROOM_B));
+      });
+      expect(screen.getByText(/You're in/)).toHaveTextContent("You're in Area u4pruye as alice");
+      expect(screen.queryByText(/Also here/)).toBeNull();
+      const asked = requests.filter((r) => r.url === '/api/places').map((r) => r.body);
+      expect(asked).toEqual(['{"cell":"u4pruyd"}', '{"cell":"u4pruye"}']);
     }, 20_000);
 
     it('a switch while reconnecting joins only the new room, once, after the connection is back', async () => {

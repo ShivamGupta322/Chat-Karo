@@ -6,6 +6,9 @@ export { useEnteredNotice } from './useEnteredNotice';
 export type { FixAssessment } from './hysteresis';
 export { DevLocationPicker } from './DevLocationPicker';
 export { RoomAssignerProvider, useRoomAssignment } from './RoomAssignment';
+export { PlacesProvider, usePlaceNames } from './Places';
+export { createPlaceDirectory } from './placeDirectory';
+export type { PlaceDirectory } from './placeDirectory';
 export { createRoomAssigner } from './roomAssigner';
 export type {
   AssignFailure,

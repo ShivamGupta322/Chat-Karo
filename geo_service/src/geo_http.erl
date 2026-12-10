@@ -39,6 +39,7 @@ dispatch(
         room_name_key => RoomNameKey,
         admin => Admin
     },
+    PlacesCfg = #{jwt_secret => JwtSecret, xmpp_domain => XmppDomain},
     cowboy_router:compile([
         {'_', [
             {"/api/health", geo_http_health, []},
@@ -46,6 +47,7 @@ dispatch(
             {"/api/session", geo_http_session, SessionCfg},
             {"/api/session/renew", geo_http_session_renew, SessionCfg},
             {"/api/locate", geo_http_locate, LocateCfg},
+            {"/api/places", geo_http_places, PlacesCfg},
             {'_', geo_http_not_found, []}
         ]}
     ]).

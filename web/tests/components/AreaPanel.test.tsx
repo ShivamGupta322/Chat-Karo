@@ -324,3 +324,44 @@ describe('AreaPanel', () => {
     expect(document.body.textContent).not.toMatch(/r_[a-z2-7]{26}/);
   });
 });
+
+describe('AreaPanel place names', () => {
+  const names = (geohash: string): readonly string[] =>
+    geohash === 'u4pru' || geohash === 'u4pruyd' ? ['Central Library', 'Food Court'] : [];
+  const show = (area: AreaState, entered: string | null = null): void => {
+    render(
+      <AreaPanel
+        area={area}
+        assignment={ASSIGNED}
+        entered={entered}
+        placeNames={names}
+        range="block"
+        onRangeChange={() => undefined}
+        onShare={() => undefined}
+        onSwitchArea={() => undefined}
+        onRetryAssign={() => undefined}
+      />,
+    );
+  };
+
+  it('a block is called by its place', () => {
+    show(LOCATED);
+    expect(screen.getByText('Central Library')).toBeInTheDocument();
+    expect(screen.getByText('Also here: Food Court')).toBeInTheDocument();
+  });
+
+  it('a wider range is "Around" it', () => {
+    show({ ...LOCATED, cell: { precision: 5, geohash: 'u4pru' } });
+    expect(screen.getByText('Around Central Library')).toBeInTheDocument();
+  });
+
+  it('announces names, and codes where no place is known', () => {
+    show(LOCATED, 'u4pruyd');
+    expect(screen.getByRole('status')).toHaveTextContent('You entered Central Library.');
+  });
+
+  it('a pending move to an unnamed cell shows its code', () => {
+    show({ ...LOCATED, pending: { precision: 7, geohash: 'u4pruye' } });
+    expect(screen.getByRole('status')).toHaveTextContent('Moving into Area u4pruye');
+  });
+});

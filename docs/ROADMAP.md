@@ -190,7 +190,7 @@ Carry-forward from 4c (ADR-027):
 
 ## Phase 5 — Differentiators
 - [x] Range picker (Block / Neighborhood / Area; ADR-030)
-- [ ] Named places: seed script + `/api/places` + place-labelled rooms
+- [x] Named places: seed script + `/api/places` + place-labelled rooms (ADR-031)
 - [ ] Rich presence statuses
 - [ ] Moderation: block, report, mute room, per-room slow mode
 - **Demo:** the full product story

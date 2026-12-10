@@ -49,7 +49,7 @@
     room_name_key := binary(),
     admin := geo_xmpp_admin:admin()
 }.
--type sub() :: <<_:264>>.
+-type sub() :: binary().
 
 -spec init(cowboy_req:req(), cfg()) -> {ok, cowboy_req:req(), cfg()}.
 init(Req0, Cfg) ->
@@ -68,33 +68,10 @@ init(Req0, Cfg) ->
 -spec authenticate(cowboy_req:req(), cfg()) -> cowboy_req:req().
 authenticate(Req0, #{jwt_secret := Key} = Cfg) ->
     Header = cowboy_req:header(<<"authorization">>, Req0, undefined),
-    case geo_http_auth:check(Header, Key, erlang:system_time(second)) of
-        {ok, Sub} -> sub_check(Sub, Req0, Cfg);
-        {error, Why} -> unauthorized(Why, Req0)
+    case geo_http_auth:check_user(Header, Key, erlang:system_time(second)) of
+        {ok, Sub} -> query_check(Sub, Req0, Cfg);
+        {error, Why} -> geo_http_reply:unauthorized(Why, Req0)
     end.
-
-%% Only pseudonymous identities (u + 32 lowercase hex) may locate; anything else with a valid
-%% signature gets the same 401 as a bad token.
--spec sub_check(term(), cowboy_req:req(), cfg()) -> cowboy_req:req().
-sub_check(<<"u", Hex:32/binary>> = Sub, Req, Cfg) ->
-    case lists:all(fun is_hex/1, binary_to_list(Hex)) of
-        true -> query_check(Sub, Req, Cfg);
-        false -> unauthorized(invalid, Req)
-    end;
-sub_check(_, Req, _Cfg) ->
-    unauthorized(invalid, Req).
-
--spec is_hex(byte()) -> boolean().
-is_hex(C) -> (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f).
-
--spec unauthorized(missing | invalid, cowboy_req:req()) -> cowboy_req:req().
-unauthorized(Why, Req0) ->
-    Req = cowboy_req:set_resp_header(
-        <<"www-authenticate">>, geo_http_auth:www_authenticate(Why), Req0
-    ),
-    geo_http_reply:error_reply(
-        401, <<"unauthorized">>, <<"A valid bearer token is required.">>, Req
-    ).
 
 -spec query_check(sub(), cowboy_req:req(), cfg()) -> cowboy_req:req().
 query_check(Sub, Req, Cfg) ->

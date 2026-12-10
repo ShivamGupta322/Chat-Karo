@@ -63,11 +63,11 @@ In production a reverse proxy (Caddy or nginx) terminates TLS and routes `/api` 
 ### Locate & join
 1. Client gets a fix from `navigator.geolocation.watchPosition` and turns it into a precision-7 cell with `cellFor`; the raw fix is discarded inside `geo/`.
 2. On a committed cell change (the ADR-013 triggers, plus a retry after an error) `geo/roomAssigner` posts `{lat, lng}` = **the centre of that cell** (never the raw fix) through `api/locate.ts` and `withToken` (JWT auth), and aborts any earlier request (ADR-019 D3).
-3. geo_service (Phase 3d implements validation, the cell, the rooms upsert and the reply; Phase 3f adds the room access step below; Phase 4b adds the rate limit and the jump check; places are not built yet):
+3. geo_service (Phase 3d implements validation, the cell, the rooms upsert and the reply; Phase 3f adds the room access step below; Phase 4b adds the rate limit and the jump check; place names come from `/api/places`):
    - validates input (lat ∈ [-90,90], lng ∈ [-180,180], accuracy sane);
    - **Phase 4b (ADR-026):** takes a token from the user's bucket (`geo_rate:take_user/2`, 429 + `retry-after` when empty, before the body is read) and, after validation, checks the move against the user's *last accepted cell and its time* (`geo_rate:check_move/2`, 409 `implausible_move` + `retry-after`; a lock-free pre-check before any Mongo or MongooseIM call, repeated under the user's lock in `geo_room_access:assign/3`; the row is written by `geo_rate:accept_move/2` right after the grant succeeded). Both run in the request process against `geo_rate`'s public ETS table, are total and fail open, and never log;
    - encodes geohash at the range's precision; computes the room JID;
-   - upserts the `rooms` document; returns `{cell, room_jid, neighbours?, places_nearby}`.
+   - upserts the `rooms` document; returns `{cell, precision, range, room_jid}`.
    - **discards lat/lng.**
    - **Phase 3f (ADR-020): makes the caller a `member` of the cell's members-only room before answering 200** (`geo_room_access:grant/3`, 8 s deadline): one admin call when the room is loaded, otherwise create (as the room-owner account), configure, owner leaves, set member. MongooseIM unavailable or too slow is 503, any other failure 500.
    - **Phase 3f-2 (ADR-021): `geo_room_access:assign/3` wraps the grant in a per-user lock (`geo_membership`) and, after a successful grant, sets the affiliation of the user's previous cell room(s) to NONE (best effort, before the 200)**: the room kicks the user with status 321, the client treats that as part of moving. A revoke failure never changes the answer; it is retried on the user's next locate. No lock within the deadline is 503.
@@ -210,7 +210,7 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | `geo_config` | The only reader of app env; validates `http_ip` / `http_port`, the `mongo_*` keys, `session/0` (JWT secret, XMPP domain, admin API) and `rate/0` (limits, jump parameters, `GEO_TRUSTED_PROXIES`) |
 | `geo_http` | Embedded ranch listener and routes |
 | `geo_http_reply` | JSON replies and security headers |
-| `geo_http_*` | Cowboy handlers: `health`, `ready`, `not_found`, `session`, `session_renew`, `locate`, and later `places`, `report` |
+| `geo_http_*` | Cowboy handlers: `health`, `ready`, `not_found`, `session`, `session_renew`, `locate`, `places`, and later `report` |
 | `geo_http_session` | `POST /api/session`: body read, then one guarded section (nickname check, account creation, reply); logs only `session_crashed` (sanitised summary); never the body or the generated password |
 | `geo_http_session_renew` | `POST /api/session/renew`: body read, then one guarded section (credential check, token, reply); logs only `renew_crashed` (sanitised summary); never the body |
 | `geo_http_locate` | `POST /api/locate`: auth, body read, then one guarded section (cell, rooms upsert, reply); logs only `locate_crashed` / `locate_store_failed` |
@@ -227,7 +227,7 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | `geo_account_cleanup` | Supervised gen_server (4c-2): `schedule/1` (cast) from `geo_session`'s register rollback when the immediate `removeUser` removed nothing; retries `removeUser` after each `account_cleanup_delays_ms` interval (+30 s, +120 s); logs `account_cleanup` with a result atom only; `format_status/1` shows the pending count |
 | `geo_room_janitor` | Supervised gen_server (4d-1, ADR-028): every `room_janitor_interval_ms` reads at most 50 rooms with `lastActiveAt` older than `room_idle_ms` (`geo_store:idle_rooms/2`), one at a time: occupants (`geo_room_access:occupants/2`) → occupied rooms are touched and kept; else claim (`geo_store:delete_room_if_idle/2`) → `geo_room_access:delete_room/2` (loads an unloaded room first) → on failure `geo_store:restore_room/1`; pure `cutoff/2`, `verdict/3`; ops hook `run_now(IdleMs)`; logs `room_janitor_done` (counts) and `room_janitor_deferred`; `format_status/1` shows counts |
 | `geo_reconcile` | Supervised gen_server: membership reconciliation on start, after a `geo_membership` restart and when a room is loaded (`request_sweep/0`, `room_loaded/1` casts; `sweep_now/0`, `expire_now/1` ops hooks); one queue of room units and expire units, periodic sweep, expiry tick (ADR-027); pure `decide/3`, `backoff_ms/1`, `expire_precheck/3`, `expire_verdict/1`; never logs user or room, `format_status/1` reduces the state to counts |
-| `geo_store` | All MongoDB access: rooms (`touch_room/2,3` and `get_room/1` take an opaque room id) and profiles (`create_pending_profile/3`, `activate_profile/1`, `delete_profile/1`, `get_profile/1`); places and reports later. Takes opaque ids, never cells or coordinates |
+| `geo_store` | All MongoDB access: rooms (`touch_room/2,3` and `get_room/1` take an opaque room id) and profiles (`create_pending_profile/3`, `activate_profile/1`, `delete_profile/1`, `get_profile/1`), and the seeded places (`places_in/2`, the only function that takes a cell); reports later. Never coordinates |
 
 ### HTTP API (v1)
 
@@ -237,7 +237,7 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | POST | `/api/session/renew` | `{jid, xmpp_password}` → `200 {nickname, token, token_type:"Bearer", expires_in:3600}`; errors `400 invalid_json / invalid_request`, `401 invalid_credentials` (one constant body for every credential failure), `405`, `413`, `415`, `429 rate_limited` (+ `retry-after`; per client IP, burst 20 then 1 per 6 s), `503` (+ `retry-after: 5`), `500`. Body cap 1024 bytes. Never logged |
 | POST | `/api/locate` | `Authorization: Bearer`, `{lat, lng, range?, accuracy?}` → `200 {cell, precision, range, room_jid}` (same bytes for a new and an existing room); errors `401` (+ `www-authenticate`), `400 invalid_json / invalid_request / invalid_location`, `405`, `409 implausible_move` (+ `retry-after`, at most 3600; the move is too fast for the time since the last accepted locate), `413`, `415`, `429 rate_limited` (+ `retry-after`; per user, burst 10 then 1 per 5 s, answered before the body is read), `503` (+ `retry-after: 5`; also when MongooseIM is unavailable or the 8 s room-access deadline passes), `500` (also on a room-access failure). Only `u`+32-hex subjects are accepted (any other subject: `401` `invalid_token`). Body cap 256 bytes. Never logged. `places` / neighbours come later |
 | GET | `/api/rooms/nearby?cell=…` | → active rooms in neighbouring cells |
-| GET | `/api/places?cell=…` | → named places in/near cell |
+| POST | `/api/places` | `Authorization: Bearer`, `{cell}` → `200 {cell, places: [{name, kind}]}` (inside the cell, at most 5, most prominent first); errors `401`, `400`, `405`, `413`, `415`, `429` (per user, burst 20 then 1 per 3 s), `503` (ADR-031) |
 | POST | `/api/report` | `{room_jid, message_id, reason}` → `204` |
 | GET | `/api/health` | → `{status:"ok"}` (liveness: 200 whatever Mongo's state) |
 | GET | `/api/ready` | → `200 {"status":"ready","mongo":"up"}` or `503 {"status":"unavailable","mongo":"down"}` (readiness; GET/HEAD only; used by the compose healthcheck) |
@@ -256,9 +256,9 @@ Errors: `{error: "<code>", message: "<human text>"}` with proper HTTP status.
 // Phase 5; readers must treat a missing placeId as null and a missing slowModeSec as 0.
 
 // places — seeded points of interest
-{ _id, name: "Central Library", kind: "library",
-  location: { type: "Point", coordinates: [lng, lat] }, radiusM: 80 }
-// indexes: location 2dsphere
+{ _id: "demo-library", seeded: true, name: "Central Library", kind: "library",
+  location: { type: "Point", coordinates: [lng, lat] }, geohash: "u4pruyd" (precision 7), radiusM: 80 }
+// indexes: location 2dsphere, geohash. Written by infra/mongo/seed-places.js; geo_service only reads them.
 
 // profiles
 { _id: "u<32 hex> (random XMPP localpart)", nickname, state: "pending" | "active", createdAt,
@@ -285,6 +285,7 @@ web/src/
 │                mam.ts (MAM history query builder + result/fin parsers, pure)
 ├── geo/         geohash.ts (own encoder, no ngeohash), cell.ts (cellFor, cellCentre),
 │                roomAssigner.ts (asks /api/locate for the room of a cell; framework-free), RoomAssignment.tsx (provider + useRoomAssignment),
+│                placeDirectory.ts + Places.tsx (place names by cell, usePlaceNames),
 │                useLocation.ts (watchPosition + Permissions API; state is a FixAssessment: cell + flags, never a point), useArea.ts (device cell + dev spot,
 │                margin and dwell), hysteresis.ts (pure geometry, constants), useEnteredNotice.ts ("You entered" from the assignment),
 │                DevLocationPicker.tsx (dev only), DevMap.tsx (dev only, lazy, the only Leaflet importer; shades the whole
@@ -295,7 +296,7 @@ web/src/
 │                http.ts (createHttp: the only fetch caller, timeout/abort, never throws), session.ts (create / renew,
 │                response validation), tokenManager.ts (memory-only JWT, renew at 80%, getToken / withToken),
 │                deviceCredential.ts (the only browser-storage user), nickname.ts, identityRules.ts (shared shape rules),
-│                locate.ts (POST /api/locate; imported only by geo/ and main.tsx, lint-enforced),
+│                locate.ts, places.ts (POST /api/locate, /api/places; imported only by geo/ and main.tsx, lint-enforced),
 │                devIdentitySlot.ts (dev only: ?identity=<slot>), index.ts (public entry)
 ├── state/       Zustand stores: session, room, identity (nickname, intent, token status; never a password or token),
 │                messages, presence; identityController.ts (device identity lifecycle, outside React), IdentityProvider.tsx,

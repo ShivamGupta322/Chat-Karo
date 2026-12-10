@@ -260,7 +260,9 @@ summary_logged_once_with_counts() ->
     {error, _} = geo_rate:check_move(?USER, ?C),
     sweep(),
     [#{event := rate_summary} = Summary] = events(),
-    ?assertMatch(#{locate := 2, session := 0, renew := 0, jump := 2, rows := _}, Summary),
+    ?assertMatch(
+        #{locate := 2, places := 0, session := 0, renew := 0, jump := 2, rows := _}, Summary
+    ),
     ?assert(lists:all(fun is_integer/1, [V || {K, V} <- maps:to_list(Summary), K =/= event])),
     %% the counters were drained: the next sweep says nothing
     sweep(),

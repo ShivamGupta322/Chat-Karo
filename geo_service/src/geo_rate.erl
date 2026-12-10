@@ -31,9 +31,9 @@
 
 -define(TABLE, geo_rate).
 -define(CFG, '$cfg').
--define(STAT_KINDS, [locate, session, renew, jump]).
+-define(STAT_KINDS, [locate, places, session, renew, jump]).
 
--type kind() :: locate | session | renew.
+-type kind() :: locate | places | session | renew.
 -type bucket() :: #{capacity := pos_integer(), interval_ms := pos_integer()}.
 -type cfg() :: #{
     buckets := #{kind() => bucket()},
@@ -52,7 +52,8 @@ start_link(Cfg) ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, Cfg, []).
 
 %% Take a token from the user's bucket. {limited, S}: retry after S seconds.
--spec take_user(locate, UserJid :: binary()) -> ok | {limited, RetryAfterS :: pos_integer()}.
+-spec take_user(locate | places, UserJid :: binary()) ->
+    ok | {limited, RetryAfterS :: pos_integer()}.
 take_user(Kind, UserJid) ->
     open(fun() ->
         Cfg = cfg(),

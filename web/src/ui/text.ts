@@ -139,8 +139,19 @@ export const RANGE_TEXT = {
   size: { block: 'about 150 m', neighbourhood: 'about 1 km', area: 'about 5 km' },
 } as const;
 
+/** A shorter code is a wider range than a block (ADR-030). */
+const BLOCK_CODE_LENGTH = 7;
+
 export const AREA_TEXT = {
   heading: 'Your area',
+  /** The room's name: its main place, or the area code when no place is known there. */
+  placeLabel: (code: string, places: readonly string[]) =>
+    places[0] === undefined
+      ? AREA_TEXT.areaLabel(code)
+      : code.length >= BLOCK_CODE_LENGTH
+        ? places[0]
+        : `Around ${places[0]}`,
+  alsoHere: (places: readonly string[]) => `Also here: ${places.join(', ')}`,
   areaLabel: (code: string): string => `Area ${code}`,
   testSpotBadge: 'Test spot',
   left: 'You left the room',

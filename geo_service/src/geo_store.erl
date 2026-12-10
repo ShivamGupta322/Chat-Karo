@@ -1,5 +1,5 @@
-%% Persistence for rooms and profiles; never coordinates. No function here accepts a latitude,
-%% a longitude or a cell, so a raw coordinate can neither be stored nor reach a driver log line.
+%% Persistence for rooms and profiles, and the seeded places; never coordinates. No function here
+%% accepts a latitude or a longitude (places_in/2 takes a cell and stores nothing), so a raw coordinate can neither be stored nor reach a driver log line.
 %% Rooms hold no location; ids are opaque (ADR-023): the document is the room name, the precision
 %% and two timestamps. A profile holds only the XMPP localpart, the nickname, its state and
 %% timestamps (ADR-017).
@@ -8,10 +8,14 @@
 -export([touch_room/2, touch_room/3, get_room/1]).
 -export([idle_rooms/2, delete_room_if_idle/2, restore_room/1]).
 -export([create_pending_profile/3, activate_profile/1, delete_profile/1, get_profile/1]).
--export_type([room/0, profile/0]).
+-export([places_in/2]).
+-export_type([room/0, profile/0, place/0]).
 
 -define(ROOMS, <<"rooms">>).
 -define(PROFILES, <<"profiles">>).
+-define(PLACES, <<"places">>).
+%% Far more than a cell should hold; beyond it the choice of the most prominent is arbitrary.
+-define(MAX_PLACES_READ, 200).
 -define(DUPLICATE_KEY, 11000).
 %% A pending reservation that is never activated is removed by the expiresAt_ttl index.
 -define(PENDING_TTL_SECONDS, 600).
@@ -29,6 +33,8 @@
     state := pending | active,
     created_at := erlang:timestamp()
 }.
+
+-type place() :: #{name := binary(), kind := binary()}.
 
 -spec touch_room(RoomId :: binary(), geo_cell:precision()) ->
     {ok, created | updated} | {error, mongo_unavailable | write_failed}.
@@ -138,6 +144,32 @@ decode(#{
     end;
 decode(_) ->
     {error, bad_document}.
+
+%%% Places ---------------------------------------------------------------------------------
+
+%% The seeded places (infra/mongo/seed-places.js) inside a cell, at most Max, the most prominent
+%% (largest radiusM) first. Each has its precision-7 geohash, and cells nest, so "inside" is a
+%% prefix: the range [Hash, Hash ~) on the geohash index. Malformed documents are left out.
+-spec places_in(geohash:geohash(), Max :: pos_integer()) ->
+    {ok, [place()]} | {error, mongo_unavailable}.
+places_in(Hash, Max) ->
+    Selector = #{
+        <<"geohash">> => #{<<"$gte">> => Hash, <<"$lt">> => <<Hash/binary, "~">>}
+    },
+    Projector = #{<<"name">> => 1, <<"kind">> => 1, <<"radiusM">> => 1},
+    case geo_mongo:find(?PLACES, Selector, Projector, ?MAX_PLACES_READ) of
+        {ok, Docs} ->
+            Sorted = lists:sort([
+                {-Radius, Name, Kind}
+             || #{<<"name">> := Name, <<"kind">> := Kind, <<"radiusM">> := Radius} <- Docs,
+                is_binary(Name),
+                is_binary(Kind),
+                is_number(Radius)
+            ]),
+            {ok, [#{name => N, kind => K} || {_, N, K} <- lists:sublist(Sorted, Max)]};
+        {error, mongo_unavailable} ->
+            {error, mongo_unavailable}
+    end.
 
 %%% Profiles -------------------------------------------------------------------------------
 

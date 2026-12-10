@@ -3,7 +3,7 @@
 %% malformed input and the value would then end up in a stack trace).
 -module(geo_http_auth).
 
--export([bearer/1, check/3, www_authenticate/1]).
+-export([bearer/1, check/3, check_user/3, www_authenticate/1]).
 
 -define(MAX_TOKEN, 4096).
 
@@ -54,6 +54,26 @@ check(Header, Key, Now) ->
         invalid ->
             {error, invalid}
     end.
+
+%% As check/3, and only for pseudonymous identities (u + 32 lowercase hex); anything else with a
+%% valid signature is the same as a bad token.
+-spec check_user(binary() | undefined, Key :: binary(), Now :: integer()) ->
+    {ok, Sub :: binary()} | {error, missing | invalid}.
+check_user(Header, Key, Now) ->
+    case check(Header, Key, Now) of
+        {ok, <<"u", Hex:32/binary>> = Sub} ->
+            case lists:all(fun is_hex/1, binary_to_list(Hex)) of
+                true -> {ok, Sub};
+                false -> {error, invalid}
+            end;
+        {ok, _} ->
+            {error, invalid};
+        {error, _} = Error ->
+            Error
+    end.
+
+-spec is_hex(byte()) -> boolean().
+is_hex(C) -> (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f).
 
 -spec www_authenticate(missing | invalid) -> binary().
 www_authenticate(missing) -> <<"Bearer realm=\"chaterl-api\"">>;

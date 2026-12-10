@@ -24,9 +24,11 @@ d.rooms.createIndex(
   { name: "lastActiveAt_ttl", expireAfterSeconds: 7 * 24 * 3600 } // backstop: documents removed after 7 days
 );
 
-// places — seeded points of interest
+// places — seeded points of interest (seed-places.js)
 ensureCollection("places");
 d.places.createIndex({ location: "2dsphere" }, { name: "location_2dsphere" });
+// POST /api/places reads the places of a cell by geohash prefix (ADR-031).
+d.places.createIndex({ geohash: 1 }, { name: "geohash" });
 
 // profiles — _id = the random XMPP localpart u<32 hex> (never derived from the nickname)
 ensureCollection("profiles");

@@ -8,10 +8,11 @@ import {
   createTokenManager,
 } from './api';
 import { createLocateApi } from './api/locate';
+import { createPlacesApi } from './api/places';
 import { DEV_SLOT_WARNING, readDevIdentitySlot } from './api/devIdentitySlot';
 import { ConfigError } from './components/ConfigError';
 import { parseConfig } from './config';
-import { createRoomAssigner, RoomAssignerProvider } from './geo';
+import { createPlaceDirectory, createRoomAssigner, PlacesProvider, RoomAssignerProvider } from './geo';
 import './index.css';
 import { IdentityProvider } from './state/IdentityProvider';
 import { createIdentityController } from './state/identityController';
@@ -51,6 +52,7 @@ if (!result.ok) {
   const tokens = createTokenManager({ renew: session.renew });
   const locate = createLocateApi({ http, tokens, mucDomain: config.mucDomain });
   const assigner = createRoomAssigner({ locate });
+  const places = createPlaceDirectory(createPlacesApi({ http, tokens }));
   const identity = createIdentityController({ client, credentials, session, tokens });
   // Before the first render: a returning device shows "Signing you in" at once, never a flash of Welcome.
   identity.start();
@@ -60,7 +62,9 @@ if (!result.ok) {
       <XmppProvider client={client}>
         <IdentityProvider controller={identity}>
           <RoomAssignerProvider assigner={assigner}>
-            <App mapTileUrl={config.mapTileUrl} />
+            <PlacesProvider directory={places}>
+              <App mapTileUrl={config.mapTileUrl} />
+            </PlacesProvider>
           </RoomAssignerProvider>
         </IdentityProvider>
       </XmppProvider>

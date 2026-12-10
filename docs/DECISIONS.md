@@ -2005,3 +2005,18 @@ listRoomAffiliations` / `listRoomUsers` and `muc_room_aff` row counts per test l
 - Each choice is a locate request and counts against the per-user rate limit (ADR-026). Arrow keys from Block to Area pass through Neighborhood.
 - The impossible-jump check allows for the size of both cells, so alternating Area and Block gives about 3.5 km of slack per switch. A hand-written client could use this to creep faster than the speed limit, within the rate limit.
 - The room label is "Area <code>" at every range, next to a range also called "Area".
+
+## ADR-031 — Named places label rooms
+**Status:** Accepted (Phase 5, slice 2, 2026-12-10; built without the supervisor at the user's request; the design was chosen by Claude).
+**Decision:**
+- A place names the cells that contain it; it does not create a room. The room is still the cell's room (ADR-023). The client shows "Central Library" for a block and "Around Central Library" for a wider range, lists the other places ("Also here: ..."), and shows "Area <code>" where no place is known. No place name goes into a MUC room title.
+- When a cell holds several places the largest `radiusM` names it (ties by name).
+- `infra/mongo/seed-places.js` holds the list and is safe to re-run. It stores each place's precision-7 geohash, so "inside a cell" is an indexed prefix match. Rejected: `$geoWithin` (no exact match with geohash cell edges, special cases at the poles and the antimeridian).
+- `POST /api/places` with the cell in the body, not `GET ?cell=` as first planned: a URL lands in access logs, and a cell next to an IP address is a location. Bearer token required, own rate bucket (`rate_places`, 20 then 1 per 3 s). It returns names and kinds only, never logs the cell, and is not a locate (no room, no move check).
+- The client asks once per cell per page, including the cell it is moving into. A failure is silent: the code is shown until the cell is next needed.
+- Place names are public reference data, so the "no stored coordinates" rule (users' positions) does not apply to them.
+**Residuals:**
+- The seeded list is demo data (the dev test spots, and central London); the owner must add their own city.
+- A place near a cell edge names only its own cell, even if it physically reaches into the next one.
+- An area with over 200 places reads an arbitrary 200 of them.
+- `rooms.placeId` (ARCHITECTURE) is not used.

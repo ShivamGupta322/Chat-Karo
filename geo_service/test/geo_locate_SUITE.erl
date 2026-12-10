@@ -20,6 +20,12 @@
     end_per_testcase/2
 ]).
 -export([
+    places_in_cell/1,
+    places_rejects/1,
+    places_bucket_429/1,
+    places_mongo_down_503/1
+]).
+-export([
     janitor_retires_idle_empty_room/1,
     janitor_keeps_occupied_room/1,
     janitor_loads_unloaded_room_to_delete_it/1,
@@ -177,6 +183,8 @@ all() ->
         slow_user_503_releases_lock,
         slow_user_does_not_block_others,
         owner_restart_forgets,
+        places_in_cell,
+        places_rejects,
         {group, reconcile},
         {group, expiry},
         {group, periodic},
@@ -189,8 +197,8 @@ all() ->
 
 groups() ->
     [
-        {mongo_down, [], [mongo_unavailable_503]},
-        {rate, [], rate_cases()},
+        {mongo_down, [], [mongo_unavailable_503, places_mongo_down_503]},
+        {rate, [], [places_bucket_429 | rate_cases()]},
         {reconcile, [], [
             reconcile_revokes_absent_after_restart,
             reconcile_adopts_present_then_move_revokes,
@@ -268,7 +276,10 @@ init_per_group(rate, Config) ->
     %% locate bucket {3, 1 s}, speed 100 m/s, reset 60 s (ADR-026)
     application:stop(geo_service),
     start_app(hosts(), ?config(fake_port, Config), 3600000, [
-        {rate_locate, {3, 1000}}, {jump_max_speed_mps, 100}, {jump_reset_after_ms, 60000}
+        {rate_locate, {3, 1000}},
+        {rate_places, {2, 60000}},
+        {jump_max_speed_mps, 100},
+        {jump_reset_after_ms, 60000}
     ]),
     wait_ready(15000),
     Config;
@@ -488,6 +499,105 @@ auth_401_matrix(_Config) ->
         ?BODY_A
     ),
     1 = count_rooms().
+
+%%% Places (ADR-031)
+
+places_in_cell(_Config) ->
+    Place = fun(Id, Name, Radius, Hash) ->
+        {ok, _} = geo_mongo:insert_one(<<"places">>, #{
+            <<"_id">> => Id,
+            <<"name">> => Name,
+            <<"kind">> => <<"library">>,
+            <<"radiusM">> => Radius,
+            <<"geohash">> => Hash
+        })
+    end,
+    Place(<<"a">>, <<"Central Library">>, 80, <<"u4pruyd">>),
+    Place(<<"b">>, <<"Food Court">>, 40, <<"u4pruye">>),
+    Place(<<"c">>, unicode:characters_to_binary("Café Nord"), 200.5, <<"u4pruzz">>),
+    %% edges of the prefix range, a neighbour, and malformed documents
+    Place(<<"d">>, <<"Elsewhere">>, 900, <<"u4prv00">>),
+    Place(<<"e">>, 42, 900, <<"u4pruyd">>),
+    Place(<<"f">>, <<"No radius">>, <<"big">>, <<"u4pruyd">>),
+    Names = fun(Cell) ->
+        {200, Headers, Body} = places(<<"{\"cell\":\"", Cell/binary, "\"}">>),
+        <<"no-store">> = maps:get(<<"cache-control">>, Headers),
+        #{<<"cell">> := Cell, <<"places">> := Places} = json:decode(Body),
+        [
+            begin
+                %% names and kinds only: no position, no id
+                #{<<"name">> := Name, <<"kind">> := <<"library">>} = P,
+                2 = map_size(P),
+                Name
+            end
+         || P <- Places
+        ]
+    end,
+    [<<"Central Library">>] = Names(<<"u4pruyd">>),
+    [<<"Food Court">>] = Names(<<"u4pruye">>),
+    [<<"Central Library">>, <<"Food Court">>] = Names(<<"u4pruy">>),
+    [<<"Caf", _/binary>>, <<"Central Library">>, <<"Food Court">>] = Names(<<"u4pru">>),
+    [] = Names(<<"gcpvj">>),
+    %% at most five, the largest first
+    [
+        Place(<<"many", (integer_to_binary(N))/binary>>, integer_to_binary(N), N, <<"s000000">>)
+     || N <- lists:seq(1, 8)
+    ],
+    [<<"8">>, <<"7">>, <<"6">>, <<"5">>, <<"4">>] = Names(<<"s0000">>),
+    %% asking is not locating
+    0 = count_rooms(),
+    {true, _} = run_command(#{
+        <<"delete">> => <<"places">>,
+        <<"deletes">> => [#{<<"q">> => #{}, <<"limit">> => 0}]
+    }).
+
+places_rejects(_Config) ->
+    Good = <<"{\"cell\":\"u4pruyd\"}">>,
+    Json = [{"content-type", "application/json"}],
+    Len = [{"content-length", integer_to_list(byte_size(Good))}],
+    {401, _, ?BODY_401} = geo_ct_http:request("POST", "/api/places", Json ++ Len, Good),
+    {401, _, ?BODY_401} = geo_ct_http:request(
+        "POST", "/api/places", [auth(token_for(<<"alice">>)) | Json ++ Len], Good
+    ),
+    {405, Allow, _} = geo_ct_http:request("GET", "/api/places?cell=u4pruyd", [], <<>>),
+    <<"POST">> = maps:get(<<"allow">>, Allow),
+    {400, _, _} = geo_ct_http:request(
+        "POST", "/api/places?cell=u4pruyd", [auth(token()) | Json ++ Len], Good
+    ),
+    {415, _, _} = geo_ct_http:request("POST", "/api/places", [auth(token()) | Len], Good),
+    {413, _, _} = places(binary:copy(<<" ">>, 65)),
+    [
+        {400, _, _} = places(Bad)
+     || Bad <- [
+            <<"nope">>,
+            <<"[]">>,
+            <<"{}">>,
+            <<"{\"cell\":7}">>,
+            <<"{\"cell\":null}">>,
+            <<"{\"cell\":\"\"}">>,
+            <<"{\"cell\":\"u4pr\"}">>,
+            <<"{\"cell\":\"u4pruyd0\"}">>,
+            <<"{\"cell\":\"U4PRUYD\"}">>,
+            <<"{\"cell\":\"u4prua!\"}">>,
+            <<"{\"cell\":{\"$gt\":\"\"}}">>,
+            <<"{\"cell\":\"u4pruyd\",\"x\":1}">>
+        ]
+    ],
+    ok.
+
+places_bucket_429(_Config) ->
+    Token = token(),
+    Ask = fun() -> places(Token, <<"{\"cell\":\"u4pruyd\"}">>) end,
+    {200, _, _} = Ask(),
+    {200, _, _} = Ask(),
+    {429, Headers, _} = Ask(),
+    true = binary_to_integer(maps:get(<<"retry-after">>, Headers)) > 0,
+    %% another user's bucket is untouched
+    {200, _, _} = places(<<"{\"cell\":\"u4pruyd\"}">>).
+
+places_mongo_down_503(_Config) ->
+    {503, Headers, _} = places(<<"{\"cell\":\"u4pruyd\"}">>),
+    <<"5">> = maps:get(<<"retry-after">>, Headers).
 
 method_405(_Config) ->
     lists:foreach(
@@ -2135,6 +2245,20 @@ locate(Body) ->
         "/api/locate",
         [
             auth(token()),
+            {"content-type", "application/json"},
+            {"content-length", integer_to_list(byte_size(Body))}
+        ],
+        Body
+    ).
+
+places(Body) -> places(token(), Body).
+
+places(Token, Body) ->
+    geo_ct_http:request(
+        "POST",
+        "/api/places",
+        [
+            auth(Token),
             {"content-type", "application/json"},
             {"content-length", integer_to_list(byte_size(Body))}
         ],

@@ -45,6 +45,7 @@
         %% Rate limits and the impossible-jump check (ADR-026). {Capacity, MsPerToken}; validated by
         %% geo_config:rate/0. Not in sys.config.src (only trusted_proxies is, via GEO_TRUSTED_PROXIES).
         {rate_locate, {10, 5000}},
+        {rate_places, {20, 3000}},
         {rate_session, {10, 60000}},
         {rate_renew, {20, 6000}},
         {jump_max_speed_mps, 100},
