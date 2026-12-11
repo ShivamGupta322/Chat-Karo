@@ -133,6 +133,17 @@ export const HISTORY_TEXT = {
   gapTruncated: "Some messages from while you were away couldn't be loaded.",
 } as const;
 
+export const STATUS_TEXT = {
+  heading: 'Your status',
+  presets: ['Just arrived', 'Leaving soon'],
+  custom: 'Your own status',
+  placeholder: 'Or write your own',
+  set: 'Set',
+  clear: 'Clear status',
+  none: 'No status set.',
+  current: (status: string) => `Everyone here sees: ${status}`,
+} as const;
+
 export const RANGE_TEXT = {
   legend: 'Chat with people within',
   name: { block: 'Block', neighbourhood: 'Neighborhood', area: 'Area' },

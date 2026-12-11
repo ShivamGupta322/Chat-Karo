@@ -739,3 +739,36 @@ describe('reduceRoom: load earlier', () => {
     expect(reduceRoom(s, msg('E1'))).toBe(s);
   });
 });
+
+describe('statuses (ADR-032)', () => {
+  const occupant = (nick: string): XmppEvent => ({ type: 'occupant-joined', roomJid: A, nick, isSelf: false });
+  const status = (nick: string, text: string | null, roomJid = A): XmppEvent => ({
+    type: 'occupant-status',
+    roomJid,
+    nick,
+    status: text,
+  });
+
+  it('follow the occupant: set, changed, cleared, gone on leaving', () => {
+    const base = [joining(A), occupant('bob'), status('bob', 'Just arrived')];
+    expect(run(base).statuses).toEqual({ bob: 'Just arrived' });
+    expect(run([...base, status('bob', 'Leaving soon')]).statuses).toEqual({ bob: 'Leaving soon' });
+    expect(run([...base, status('bob', null)]).statuses).toEqual({});
+    expect(run([...base, { type: 'occupant-left', roomJid: A, nick: 'bob' }]).statuses).toEqual({});
+  });
+
+  it('are dropped with the room, ignored for another room, and add no notice', () => {
+    const base = [joining(A), occupant('bob'), status('bob', 'Just arrived')];
+    expect(run([...base, { type: 'room-suspended', roomJid: A }]).statuses).toEqual({});
+    expect(run([...base, { type: 'room-left', roomJid: A, reason: 'self' }]).statuses).toEqual({});
+    expect(run([...base, joining(B)]).statuses).toEqual({});
+    expect(run([joining(A), status('bob', 'x', B)]).statuses).toEqual({});
+    expect(run(base).timeline).toEqual([]);
+  });
+
+  it('survive a hostile nick', () => {
+    const s = run([joining(A), occupant('__proto__'), status('__proto__', 'x')]);
+    expect(Object.keys(s.statuses)).toEqual(['__proto__']);
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+});

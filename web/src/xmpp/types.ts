@@ -1,6 +1,7 @@
 import type { BackoffPolicy } from './reconnect';
 
 export const MAX_MESSAGE_LENGTH = 2000;
+export const MAX_STATUS_LENGTH = 60;
 export const MAX_NICK_LENGTH = 32;
 
 export interface ConnectionError {
@@ -60,6 +61,8 @@ export type XmppEvent =
   | { type: 'room-suspended'; roomJid: string }
   | { type: 'occupant-joined'; roomJid: string; nick: string; isSelf: boolean }
   | { type: 'occupant-left'; roomJid: string; nick: string }
+  /** An occupant's (or our own) short status changed; null = none. Follows occupant-joined. */
+  | { type: 'occupant-status'; roomJid: string; nick: string; status: string | null }
   | { type: 'message'; message: ChatMessage }
   | { type: 'message-error'; roomJid: string; condition: string }
   | { type: 'history-loading'; roomJid: string; direction: HistoryDirection }
@@ -93,6 +96,8 @@ export interface XmppClient {
   disconnect(): void;
   joinRoom(roomJid: string, nick: string): void;
   leaveRoom(roomJid: string): void;
+  /** The short status shown next to our name, in this room and the next ones, until sign-out. null clears it. */
+  setStatus(status: string | null): void;
   sendGroupchat(roomJid: string, body: string): SendResult;
   /** Re-run history for a joined room after history-failed. No-op if not connected/joined or a query is queued/in flight. */
   retryHistory(roomJid: string): void;

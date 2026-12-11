@@ -1,4 +1,4 @@
-import { MAX_NICK_LENGTH } from './types';
+import { MAX_NICK_LENGTH, MAX_STATUS_LENGTH } from './types';
 
 export function bareJid(jid: string): string {
   const i = jid.indexOf('/');
@@ -30,6 +30,19 @@ export function normalizeNick(raw: string): string | null {
   if (len < 1 || len > MAX_NICK_LENGTH) return null;
   if (/\p{Cc}/u.test(nick)) return null;
   return nick;
+}
+
+/**
+ * A presence status fit to send or show: one line, no control or text-direction characters, at most
+ * MAX_STATUS_LENGTH; null when nothing is left. Applied to our own and to everyone else's.
+ */
+export function normalizeStatus(raw: string): string | null {
+  const text = raw
+    .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}\ufffe\uffff]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cut = [...text].slice(0, MAX_STATUS_LENGTH).join('').trim();
+  return cut === '' ? null : cut;
 }
 
 /** The domain part of a bare or full JID (empty when there is no @). */

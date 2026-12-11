@@ -2232,3 +2232,76 @@ describe("history (MAM)", () => {
     });
   });
 });
+
+describe("presence status (ADR-032)", () => {
+  const withStatus = (nick: string, status: string | null, codes = ""): Element =>
+    parse(
+      `<presence from="${ROOM}/${nick}">${status === null ? "" : `<status>${status}</status>`}<x xmlns="http://jabber.org/protocol/muc#user">${codes}</x></presence>`,
+    );
+  const sentXml = (t: FakeTransport, to = `${ROOM}/alice`): string[] =>
+    t.sent
+      .filter((e) => e.localName === "presence" && e.getAttribute("to") === to)
+      .map((e) => `${e.getElementsByTagName("x").length > 0 ? "join" : "update"}:${e.getElementsByTagName("status")[0]?.textContent ?? ""}`);
+  const statuses = (events: XmppEvent[]): string[] =>
+    events.flatMap((e) => (e.type === "occupant-status" ? [`${e.nick}=${e.status ?? "-"}`] : []));
+
+  it("sends an update to a joined room only, once per change, cleaned, and null clears it", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    ctx.client.setStatus("  Leaving \n soon ");
+    ctx.client.setStatus("Leaving soon");
+    ctx.client.setStatus(null);
+    ctx.client.setStatus("   ");
+    expect(sentXml(ctx.t)).toEqual(["join:", "update:Leaving soon", "update:"]);
+  });
+
+  it("is carried into the next room, and dropped at sign-out", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    ctx.client.setStatus("Just arrived");
+    ctx.client.leaveRoom(ROOM);
+    joined(ctx, ROOM2);
+    expect(sentXml(ctx.t, `${ROOM2}/alice`)).toEqual(["join:Just arrived"]);
+    ctx.client.disconnect();
+    ctx.t.pushStatus({ kind: "disconnected" });
+    connect(ctx);
+    ctx.t.sent.length = 0;
+    joined(ctx, ROOM2);
+    expect(sentXml(ctx.t, `${ROOM2}/alice`)).toEqual(["join:"]);
+  });
+
+  it("changed while a join is on its way: sent once joined", () => {
+    const ctx = setup();
+    connect(ctx);
+    ctx.client.joinRoom(ROOM, "alice");
+    ctx.client.setStatus("Just arrived");
+    expect(sentXml(ctx.t)).toEqual(["join:"]);
+    ctx.t.pushStanza(withStatus("alice", null, '<status code="110"/>'));
+    expect(sentXml(ctx.t)).toEqual(["join:", "update:Just arrived"]);
+  });
+
+  it("reports others' and our own statuses, only on change, and never mixes up status codes", () => {
+    const ctx = setup();
+    connect(ctx);
+    ctx.client.joinRoom(ROOM, "alice");
+    ctx.t.pushStanza(withStatus("bob", "Just arrived"));
+    ctx.t.pushStanza(withStatus("carol", null));
+    ctx.t.pushStanza(withStatus("alice", "Hi", '<status code="110"/>'));
+    ctx.t.pushStanza(withStatus("bob", "Just arrived"));
+    ctx.t.pushStanza(withStatus("bob", "Leaving soon"));
+    ctx.t.pushStanza(withStatus("bob", null));
+    ctx.t.pushStanza(withStatus("alice", null, '<status code="110"/>'));
+    expect(statuses(ctx.events)).toEqual(["bob=Just arrived", "alice=Hi", "bob=Leaving soon", "bob=-", "alice=-"]);
+    expect(types(ctx.events).filter((x) => x === "occupant-joined")).toHaveLength(3);
+  });
+
+  it("cleans and cuts what others send", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    ctx.t.pushStanza(withStatus("bob", `‮abc&#10;  ${"x".repeat(100)}`));
+    expect(statuses(ctx.events)).toEqual([`bob=abc ${"x".repeat(56)}`]);
+  });
+});

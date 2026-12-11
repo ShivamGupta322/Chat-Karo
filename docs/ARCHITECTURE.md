@@ -302,7 +302,7 @@ web/src/
 │                messages, presence; identityController.ts (device identity lifecycle, outside React), IdentityProvider.tsx,
 │                useAreaRoom.ts (keeps the client in the one desired room); state/ cannot import geo/ (lint-enforced)
 ├── components/  MessageList (+ scrollAnchor.ts: keeps scroll position when earlier messages load above),
-│                Composer, OccupantList, AreaPanel, RangePicker, RoomMap, ReportDialog
+│                Composer, OccupantList, StatusPicker, AreaPanel, RangePicker, RoomMap, ReportDialog
 └── pages/       Welcome (new / returning / connecting), Chat
 ```
 

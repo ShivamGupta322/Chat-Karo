@@ -1,4 +1,4 @@
-import { domainOf, isValidRoomJid, normalizeNick } from "./jid";
+import { domainOf, isValidRoomJid, normalizeNick, normalizeStatus } from "./jid";
 import { DEFAULT_BACKOFF, createRetryScheduler } from "./reconnect";
 import {
   buildMamQuery,
@@ -15,6 +15,7 @@ import {
   buildLeavePresence,
   buildPing,
   buildPresence,
+  buildStatusPresence,
   isPingRequest,
   parseErrorCondition,
   parseGroupchat,
@@ -48,6 +49,10 @@ interface TrackedRoom {
   nick: string;
   attempt: number;
   occupants: Set<string>;
+  /** Occupants with a status, as last announced. */
+  statuses: Map<string, string>;
+  /** Our own status as last sent to this room. */
+  sentStatus: string | null;
   timer: ReturnType<typeof setTimeout> | null;
   /** Newest known stanza-id (live or history). Survives suspend/rejoin; drives the catch-up query. */
   lastSeenId: string | null;
@@ -136,6 +141,7 @@ export function createXmppClient(
   let creds: { jid: string; password: string } | null = null;
   // True after the first successful sign-in of this connect(); only then are drops retried.
   let hadSession = false;
+  let myStatus: string | null = null;
   let lastJid = "";
   let stableTimer: ReturnType<typeof setTimeout> | null = null;
   // Identity token of the liveness probe in flight, if any.
@@ -208,9 +214,23 @@ export function createXmppClient(
   }
 
   function sendJoin(room: TrackedRoom): void {
-    transport.send(buildJoinPresence(room.roomJid, room.nick, 0));
+    room.sentStatus = myStatus;
+    transport.send(buildJoinPresence(room.roomJid, room.nick, 0, myStatus));
     emit({ type: "room-joining", roomJid: room.roomJid, nick: room.nick });
     startJoinTimer(room);
+  }
+
+  function sendStatus(room: TrackedRoom): void {
+    if (room.sentStatus === myStatus) return;
+    room.sentStatus = myStatus;
+    transport.send(buildStatusPresence(room.roomJid, room.nick, myStatus));
+  }
+
+  function noteStatus(room: TrackedRoom, nick: string, status: string | null): void {
+    if ((room.statuses.get(nick) ?? null) === status) return;
+    if (status === null) room.statuses.delete(nick);
+    else room.statuses.set(nick, status);
+    emit({ type: "occupant-status", roomJid: room.roomJid, nick, status });
   }
 
   function suspendRooms(): void {
@@ -230,6 +250,7 @@ export function createXmppClient(
       room.nick = room.baseNick;
       room.attempt = 0;
       room.occupants = new Set();
+      room.statuses = new Map();
       room.state = "joining";
       sendJoin(room);
     }
@@ -243,6 +264,7 @@ export function createXmppClient(
     probe = null;
     creds = null;
     hadSession = false;
+    myStatus = null;
     // Strophe reports failed and then disconnected; the first one wins so the error survives.
     if (state.status === "disconnected" || state.status === "idle") return;
     for (const room of [...rooms.values()]) {
@@ -393,6 +415,7 @@ export function createXmppClient(
           isSelf: false,
         });
       }
+      noteStatus(room, p.nick, p.status);
       return;
     }
     if (p.kind === "unavailable" && isSelf && p.statusCodes.has("321")) {
@@ -418,6 +441,8 @@ export function createXmppClient(
       return;
     }
     markJoined(room);
+    noteStatus(room, room.nick, p.status);
+    sendStatus(room); // it changed while the join was on its way
   }
 
   function markJoined(room: TrackedRoom): void {
@@ -655,9 +680,11 @@ export function createXmppClient(
           isSelf: false,
         });
       }
+      noteStatus(room, isSelf ? room.nick : p.nick, p.status);
       return;
     }
     if (!isSelf) {
+      room.statuses.delete(p.nick);
       if (room.occupants.delete(p.nick)) {
         emit({ type: "occupant-left", roomJid: room.roomJid, nick: p.nick });
       }
@@ -843,6 +870,8 @@ export function createXmppClient(
         nick: baseNick,
         attempt: 0,
         occupants: new Set(),
+        statuses: new Map(),
+        sentStatus: null,
         timer: null,
         lastSeenId: null,
         firstId: null,
@@ -864,6 +893,14 @@ export function createXmppClient(
       }
       untrack(room);
       emit({ type: "room-left", roomJid, reason: "self" });
+    },
+
+    setStatus(status) {
+      myStatus = status === null ? null : normalizeStatus(status);
+      if (state.status !== "connected") return; // the rejoin carries it
+      for (const room of rooms.values()) {
+        if (room.state === "joined") sendStatus(room);
+      }
     },
 
     sendGroupchat(roomJid, body): SendResult {

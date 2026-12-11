@@ -2020,3 +2020,15 @@ listRoomAffiliations` / `listRoomUsers` and `muc_room_aff` row counts per test l
 - A place near a cell edge names only its own cell, even if it physically reaches into the next one.
 - An area with over 200 places reads an arbitrary 200 of them.
 - `rooms.placeId` (ARCHITECTURE) is not used.
+
+## ADR-032 — Rich presence is the standard presence status
+**Status:** Accepted (Phase 5, slice 3, 2026-12-11; built without the supervisor at the user's request; the design was chosen by Claude).
+**Decision:**
+- A status ("Just arrived", "Leaving soon", or the user's own text) is the ordinary `<status/>` text of the XMPP room presence. No custom extension, no server change, and other XMPP clients understand it.
+- The client sends it with every join, so it follows the user to the next room and survives a reconnect. Sign-out clears it; a page reload forgets it. Nothing stores it: presence is not archived.
+- What the user sees as their own status is the room's echo, not a local guess.
+- Text is limited to 60 characters on one line, without control or text-direction characters. The same cleaning is applied to what others send, because any XMPP client can send anything. It is shown as plain text.
+- A status change adds no line to the chat.
+**Residuals:**
+- A status never expires by itself: "Just arrived" stays until changed.
+- Custom text is unmoderated until the moderation slice (block must hide the status too).

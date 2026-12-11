@@ -1,3 +1,4 @@
+import { normalizeStatus } from './jid';
 import { xmlEl } from './xml';
 
 export const NS_MUC = 'http://jabber.org/protocol/muc';
@@ -11,10 +12,24 @@ export function buildPresence(): Element {
   return xmlEl('presence');
 }
 
-export function buildJoinPresence(roomJid: string, nick: string, maxStanzas: number): Element {
+const statusKids = (status: string | null): Element[] =>
+  status === null ? [] : [xmlEl('status', {}, [status])];
+
+export function buildJoinPresence(
+  roomJid: string,
+  nick: string,
+  maxStanzas: number,
+  status: string | null = null,
+): Element {
   return xmlEl('presence', { to: `${roomJid}/${nick}` }, [
     xmlEl('x', { xmlns: NS_MUC }, [xmlEl('history', { maxstanzas: String(maxStanzas) })]),
+    ...statusKids(status),
   ]);
+}
+
+/** Changes the status shown in a room already joined (no <x/>: not a join). */
+export function buildStatusPresence(roomJid: string, nick: string, status: string | null): Element {
+  return xmlEl('presence', { to: `${roomJid}/${nick}` }, statusKids(status));
 }
 
 export function buildLeavePresence(roomJid: string, nick: string): Element {
@@ -52,6 +67,8 @@ export interface MucPresence {
   nick: string;
   kind: 'available' | 'unavailable' | 'error';
   statusCodes: ReadonlySet<string>;
+  /** The occupant's short status (the <status/> text), cleaned; null = none. */
+  status: string | null;
   errorCondition?: string;
 }
 
@@ -87,6 +104,7 @@ export function parseMucPresence(el: Element): MucPresence | null {
     nick: resource ?? '',
     kind: isError ? 'error' : type === 'unavailable' ? 'unavailable' : 'available',
     statusCodes: codes,
+    status: normalizeStatus(kids(el, 'status')[0]?.textContent ?? ''),
   };
   if (isError) result.errorCondition = parseErrorCondition(el);
   return result;

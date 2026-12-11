@@ -6,6 +6,7 @@ import { Composer } from "../components/Composer";
 import { HistoryStatus } from "../components/HistoryStatus";
 import { MessageList } from "../components/MessageList";
 import { OccupantList } from "../components/OccupantList";
+import { StatusPicker } from "../components/StatusPicker";
 import { DevLocationPicker, useArea, useEnteredNotice, usePlaceNames, useRoomAssignment } from "../geo";
 import { useRoomStore } from "../state/room";
 import { useSessionStore } from "../state/session";
@@ -242,7 +243,16 @@ export function Chat({
           <OccupantList
             occupants={current ? room.occupants : []}
             selfNick={room.nick}
+            statuses={current ? room.statuses : undefined}
           />
+          {joined && (
+            <StatusPicker
+              status={room.nick === null ? null : (room.statuses[room.nick] ?? null)}
+              onChange={(status) => {
+                client.setStatus(status);
+              }}
+            />
+          )}
         </div>
       </main>
     </div>

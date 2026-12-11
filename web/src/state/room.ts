@@ -28,6 +28,8 @@ export interface RoomState {
   failure: { reason: JoinFailure; condition?: string } | null;
   leftReason: LeaveReason | null;
   occupants: string[];
+  /** Short status by nick, only for occupants who set one. */
+  statuses: Readonly<Record<string, string>>;
   timeline: TimelineItem[];
   history: RoomHistory;
 }
@@ -40,6 +42,8 @@ const initialHistory: RoomHistory = {
   earlier: 'idle',
 };
 
+const NO_STATUSES: Readonly<Record<string, string>> = {};
+
 export const initialRoomState: RoomState = {
   roomJid: null,
   nick: null,
@@ -47,6 +51,7 @@ export const initialRoomState: RoomState = {
   failure: null,
   leftReason: null,
   occupants: [],
+  statuses: NO_STATUSES,
   timeline: [],
   history: initialHistory,
 };
@@ -155,6 +160,18 @@ function addOccupant(list: string[], nick: string): string[] {
   return [...list, nick].sort((a, b) => a.localeCompare(b));
 }
 
+/** Nicks come from other users: Object.fromEntries defines plain own keys, even for "__proto__". */
+function withStatus(
+  statuses: Readonly<Record<string, string>>,
+  nick: string,
+  status: string | null,
+): Readonly<Record<string, string>> {
+  const rest = Object.entries(statuses).filter(([n]) => n !== nick);
+  if (status !== null) rest.push([nick, status]);
+  else if (rest.length === Object.keys(statuses).length) return statuses;
+  return Object.fromEntries(rest);
+}
+
 /** A cancelled query must not leave a spinner behind: clears loading and the earlier state. */
 function resetInFlight(h: RoomHistory): RoomHistory {
   return h.loading || h.earlier !== 'idle' ? { ...h, loading: false, earlier: 'idle' } : h;
@@ -237,12 +254,14 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
             ? { reason: event.reason, condition: event.condition }
             : { reason: event.reason },
         occupants: [],
+        statuses: NO_STATUSES,
       };
     case 'room-suspended':
       return {
         ...state,
         status: 'reconnecting',
         occupants: [],
+        statuses: NO_STATUSES,
         history: resetInFlight(state.history),
       };
     case 'room-left':
@@ -251,6 +270,7 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
         status: 'left',
         leftReason: event.reason,
         occupants: [],
+        statuses: NO_STATUSES,
         history:
           state.history.earlier === 'idle' ? state.history : { ...state.history, earlier: 'idle' },
       };
@@ -261,10 +281,14 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
       }
       return { ...state, occupants, ...append(state, [notice(`${event.nick} joined`)]) };
     }
+    case 'occupant-status': {
+      return { ...state, statuses: withStatus(state.statuses, event.nick, event.status) };
+    }
     case 'occupant-left': {
+      const statuses = withStatus(state.statuses, event.nick, null);
       const occupants = state.occupants.filter((n) => n !== event.nick);
-      if (state.status !== 'joined') return { ...state, occupants };
-      return { ...state, occupants, ...append(state, [notice(`${event.nick} left`)]) };
+      if (state.status !== 'joined') return { ...state, occupants, statuses };
+      return { ...state, occupants, statuses, ...append(state, [notice(`${event.nick} left`)]) };
     }
     case 'history-loading': {
       const h = state.history;

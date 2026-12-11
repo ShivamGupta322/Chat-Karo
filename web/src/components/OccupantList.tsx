@@ -1,6 +1,8 @@
 export interface OccupantListProps {
   occupants: string[];
   selfNick: string | null;
+  /** Short status by nick. */
+  statuses?: Readonly<Record<string, string>>;
 }
 
 function initial(name: string): string {
@@ -8,7 +10,11 @@ function initial(name: string): string {
   return first.toUpperCase();
 }
 
-export function OccupantList({ occupants, selfNick }: OccupantListProps): React.JSX.Element {
+export function OccupantList({
+  occupants,
+  selfNick,
+  statuses = {},
+}: OccupantListProps): React.JSX.Element {
   return (
     <section
       aria-labelledby="occupants-h"
@@ -29,9 +35,14 @@ export function OccupantList({ occupants, selfNick }: OccupantListProps): React.
               >
                 {initial(n)}
               </span>
-              <span className="min-w-0 truncate">
-                {n}
+              <span className="min-w-0">
+                <span className="block truncate">
+                  {n}
                 {n === selfNick && <span className="text-ink-muted"> (you)</span>}
+                </span>
+                {Object.hasOwn(statuses, n) && (
+                  <span className="block break-words text-xs text-ink-muted">{statuses[n]}</span>
+                )}
               </span>
             </li>
           ))}

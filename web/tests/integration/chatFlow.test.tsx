@@ -848,6 +848,32 @@ describe('chat flow', () => {
       ]);
     }, 20_000);
 
+    it('sets a status that the room shows, and shows other people theirs (ADR-032)', async () => {
+      const { t } = mountApp({ stored: true });
+      await signInAndJoin(t);
+      const before = t.sent.length;
+      act(() => {
+        screen.getByRole('button', { name: 'Leaving soon' }).click();
+      });
+      expect(t.sent).toHaveLength(before + 1);
+      const sent = t.sent[before];
+      expect(sent?.getAttribute('to')).toBe(`${CELL_ROOM}/alice`);
+      expect(sent?.textContent).toBe('Leaving soon');
+      const says = (nick: string, text: string): Element => {
+        const el = presence(nick);
+        const status = el.ownerDocument.createElement('status');
+        status.textContent = text;
+        el.appendChild(status);
+        return el;
+      };
+      act(() => {
+        t.pushStanza(says('alice', 'Leaving soon'));
+        t.pushStanza(says('bob', 'At the bar'));
+      });
+      expect(screen.getByText('Everyone here sees: Leaving soon')).toBeInTheDocument();
+      expect(screen.getByText('At the bar').closest('li')).toHaveTextContent('bob');
+    }, 20_000);
+
     it('names the room after its place, and other rooms keep their code (ADR-031)', async () => {
       const { t, requests } = mountApp({
         stored: true,
