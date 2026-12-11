@@ -784,6 +784,7 @@ save_reconcile_env() ->
     trusted_proxies,
     rate_locate,
     rate_places,
+    rate_report,
     rate_session,
     rate_renew,
     jump_max_speed_mps,
@@ -801,6 +802,7 @@ rate_defaults_test_() ->
                     buckets => #{
                         locate => #{capacity => 10, interval_ms => 5000},
                         places => #{capacity => 20, interval_ms => 3000},
+                        report => #{capacity => 5, interval_ms => 60000},
                         session => #{capacity => 10, interval_ms => 60000},
                         renew => #{capacity => 20, interval_ms => 6000}
                     },
@@ -825,6 +827,7 @@ rate_defaults_match_the_app_file_test() ->
             buckets := #{
                 locate := #{capacity := 10, interval_ms := 5000},
                 places := #{capacity := 20, interval_ms := 3000},
+                report := #{capacity := 5, interval_ms := 60000},
                 session := #{capacity := 10, interval_ms := 60000},
                 renew := #{capacity := 20, interval_ms := 6000}
             },
@@ -901,6 +904,7 @@ rate_invalid_values_test_() ->
             undefined
         ]},
         {rate_places, [{0, 1}, 5, {1}]},
+        {rate_report, [{0, 1}, 5, {1}]},
         {rate_session, [{0, 1}, {1, 0}, 5, {}]},
         {rate_renew, [{-1, 1}, {1, -1}, [], {1, 2, 3}]},
         {jump_max_speed_mps, [0, -1, 100001, 1.5, "100", undefined, <<"100">>]},

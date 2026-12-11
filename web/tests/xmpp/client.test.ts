@@ -2305,3 +2305,25 @@ describe("presence status (ADR-032)", () => {
     expect(statuses(ctx.events)).toEqual([`bob=abc ${"x".repeat(56)}`]);
   });
 });
+
+describe("slow mode (ADR-033)", () => {
+  it("refuses a message too soon after the last one in the same room, and sends nothing", () => {
+    const t = createFakeTransport();
+    let at = 10_000;
+    const client = createXmppClient(t, { mucDomain: MUC, now: () => at, minSendIntervalMs: 2_000 });
+    const ctx: Ctx = { t, client, events: [] };
+    connect(ctx);
+    joined(ctx);
+    joined(ctx, ROOM2);
+    expect(client.sendGroupchat(ROOM, "one").ok).toBe(true);
+    const sent = t.sent.length;
+    at += 1_999;
+    expect(client.sendGroupchat(ROOM, "two")).toEqual({ ok: false, error: "too-fast" });
+    expect(t.sent).toHaveLength(sent);
+    expect(client.sendGroupchat(ROOM2, "other room").ok).toBe(true);
+    at += 1;
+    expect(client.sendGroupchat(ROOM, "two").ok).toBe(true);
+    at -= 60_000; // the clock was set back
+    expect(client.sendGroupchat(ROOM, "three").ok).toBe(true);
+  });
+});

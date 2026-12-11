@@ -2032,3 +2032,17 @@ listRoomAffiliations` / `listRoomUsers` and `muc_room_aff` row counts per test l
 **Residuals:**
 - A status never expires by itself: "Just arrived" stays until changed.
 - Custom text is unmoderated until the moderation slice (block must hide the status too).
+
+## ADR-033 — Moderation: block, report, mute, slow mode
+**Status:** Accepted (Phase 5, slice 4, 2026-12-11; built without the supervisor at the user's request; the design was chosen by Claude).
+**Decision:**
+- **Block** is a list of nicknames on this device (`api/blockList.ts`, the second file allowed to use browser storage). A blocked person's messages, join/leave lines and status are hidden, and so is "name-2", the same person in the room twice. Rooms are semi-anonymous, so a client never sees an account id, only the nickname.
+- **Report** is `POST /api/report` `{room_jid, message_id, reason}` -> 204. Reasons: spam, harassment, inappropriate, other. Bearer token, own bucket (`rate_report`, 5 then 1 per minute), 404 for a room that does not exist. Reports are kept 30 days.
+- **The reporter is not stored.** The first sketch had a `reporter` field, but a user next to a room and a time is a location history (CLAUDE.md). The document's `_id` is an HMAC of reporter, room and message, so a repeated report counts once.
+- **Mute room** hides the room's messages and closes the message box until unmuted. It is kept for the page only: a stored list of muted rooms would be a trace of where the user has been.
+- **Slow mode** is MongooseIM's `min_message_interval = 2`: each person, 2 s between messages in a room. The server enforces it; the web client waits as long by itself (`SLOW_MODE_MS`) and says so. It is one value for all rooms; MongooseIM 6.2.1 has no per-room setting.
+**Residuals:**
+- A block is by nickname: a blocked person can come back under a new one, and it stays on this device.
+- A hand-written XMPP client can use a nickname that is not its own in a room where that person is absent, and so get them blocked.
+- The report names the message by its archive id, and the archive is purged after 24 h (ADR-029): reports must be read within a day.
+- There is no moderator screen: reports are read with mongosh.

@@ -1,8 +1,12 @@
+import { MODERATION_TEXT } from '../ui/text';
+
 export interface OccupantListProps {
   occupants: string[];
   selfNick: string | null;
   /** Short status by nick. */
   statuses?: Readonly<Record<string, string>>;
+  isBlocked?: (nick: string) => boolean;
+  onBlock?: (nick: string) => void;
 }
 
 function initial(name: string): string {
@@ -14,6 +18,8 @@ export function OccupantList({
   occupants,
   selfNick,
   statuses = {},
+  isBlocked = () => false,
+  onBlock,
 }: OccupantListProps): React.JSX.Element {
   return (
     <section
@@ -38,12 +44,26 @@ export function OccupantList({
               <span className="min-w-0">
                 <span className="block truncate">
                   {n}
-                {n === selfNick && <span className="text-ink-muted"> (you)</span>}
+                  {n === selfNick && <span className="text-ink-muted"> (you)</span>}
                 </span>
-                {Object.hasOwn(statuses, n) && (
+                {isBlocked(n) && n !== selfNick ? (
+                  <span className="block text-xs text-ink-muted">{MODERATION_TEXT.blocked}</span>
+                ) : Object.hasOwn(statuses, n) && (
                   <span className="block break-words text-xs text-ink-muted">{statuses[n]}</span>
                 )}
               </span>
+              {onBlock !== undefined && n !== selfNick && !isBlocked(n) && (
+                <button
+                  type="button"
+                  aria-label={MODERATION_TEXT.block(n)}
+                  onClick={() => {
+                    onBlock(n);
+                  }}
+                  className="ml-auto shrink-0 text-xs text-ink-muted underline"
+                >
+                  {MODERATION_TEXT.blockShort}
+                </button>
+              )}
             </li>
           ))}
         </ul>

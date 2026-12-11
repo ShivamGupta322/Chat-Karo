@@ -1,3 +1,6 @@
+import { createBlockListStore, createReportApi } from '../../src/api';
+import { createBlockList } from '../../src/state/moderation';
+import { ModerationProvider } from '../../src/state/ModerationProvider';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -161,7 +164,7 @@ function manualTimers(): Timers & { advance(ms: number): Promise<void> } {
 
 interface MountOptions {
   stored?: boolean;
-  routes?: Partial<Record<'/api/session' | '/api/session/renew' | '/api/locate' | '/api/places', Route>>;
+  routes?: Partial<Record<'/api/session' | '/api/session/renew' | '/api/locate' | '/api/places' | '/api/report', Route>>;
   client?: Partial<Parameters<typeof createXmppClient>[1]>;
   failStorageWrites?: boolean;
 }
@@ -269,15 +272,25 @@ describe('chat flow', () => {
     };
     const locateApi = createLocateApi({ http, tokens, mucDomain: MUC });
     assigner = createRoomAssigner({ locate: locateApi, timers, online });
+    const app = (
+      <ModerationProvider
+        moderation={{
+          blocks: createBlockList(createBlockListStore({ slot: null, storage: () => storage })),
+          report: createReportApi({ http, tokens }).report,
+        }}
+      >
+        <App mapTileUrl={null} />
+      </ModerationProvider>
+    );
     render(
       <XmppProvider client={client}>
         <IdentityProvider controller={controller}>
           <RoomAssignerProvider assigner={assigner}>
             {o.routes?.['/api/places'] === undefined ? (
-              <App mapTileUrl={null} />
+              app
             ) : (
               <PlacesProvider directory={createPlaceDirectory(createPlacesApi({ http, tokens }))}>
-                <App mapTileUrl={null} />
+                {app}
               </PlacesProvider>
             )}
           </RoomAssignerProvider>
@@ -872,6 +885,52 @@ describe('chat flow', () => {
       });
       expect(screen.getByText('Everyone here sees: Leaving soon')).toBeInTheDocument();
       expect(screen.getByText('At the bar').closest('li')).toHaveTextContent('bob');
+    }, 20_000);
+
+    it('blocks, unblocks, mutes and reports (ADR-033)', async () => {
+      const { t, requests } = mountApp({ stored: true, routes: { '/api/report': () => reply(204, null) } });
+      await signInAndJoin(t);
+      act(() => {
+        t.pushStanza(presence('bob'));
+        t.pushStanza(groupchat('bob', 'buy now', '', 'm-bob'));
+        t.pushStanza(groupchat('alice', 'my own', '', 'm-own'));
+      });
+      const log = within(screen.getByRole('log'));
+      const press = (name: string): void => {
+        act(() => {
+          screen.getByRole('button', { name }).click();
+        });
+      };
+      expect(screen.getAllByRole('button', { name: /^Report or block/ })).toHaveLength(1);
+      press('Report or block bob');
+      act(() => {
+        screen.getByLabelText('Spam').click();
+      });
+      press('Send report');
+      expect(await screen.findByText(/the report was sent/)).toBeInTheDocument();
+      const sent = requests.filter((r) => r.url === '/api/report').map((r) => JSON.parse(r.body) as unknown);
+      expect(sent).toEqual([{ room_jid: CELL_ROOM, message_id: 'm-bob', reason: 'spam' }]);
+      act(() => {
+        within(screen.getByRole('dialog')).getByRole('button', { name: 'Block bob' }).click();
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(log.queryByText('buy now')).toBeNull();
+      act(() => {
+        t.pushStanza(groupchat('BOB-2', 'again', '', 'm-bob2'));
+      });
+      expect(log.queryByText('again')).toBeNull();
+      expect(log.queryByText('bob joined')).toBeNull();
+      expect(log.getByText('my own')).toBeInTheDocument();
+      act(() => {
+        screen.getByLabelText('Unblock bob').click();
+      });
+      expect(log.getByText('buy now')).toBeInTheDocument();
+
+      press('Mute room');
+      expect(log.queryByText('my own')).toBeNull();
+      expect(screen.getByLabelText('Message')).toBeDisabled();
+      press('Unmute room');
+      expect(log.getByText('my own')).toBeInTheDocument();
     }, 20_000);
 
     it('names the room after its place, and other rooms keep their code (ADR-031)', async () => {
@@ -1738,7 +1797,7 @@ describe('chat flow', () => {
       it('pages back above what is shown, keeps one divider, then withdraws the button', async () => {
         const { t, user } = await reachIncompleteHistory();
         const button = screen.getByRole('button', BUTTON);
-        expect(within(screen.getByRole('log')).queryByRole('button')).toBeNull();
+        expect(within(screen.getByRole('log')).queryByRole('button', BUTTON)).toBeNull();
         await user.click(button);
         // The shared throttle may hold the query back for up to 1.1 s.
         await vi.waitFor(

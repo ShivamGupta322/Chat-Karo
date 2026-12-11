@@ -9,11 +9,13 @@
 -export([idle_rooms/2, delete_room_if_idle/2, restore_room/1]).
 -export([create_pending_profile/3, activate_profile/1, delete_profile/1, get_profile/1]).
 -export([places_in/2]).
+-export([add_report/4]).
 -export_type([room/0, profile/0, place/0]).
 
 -define(ROOMS, <<"rooms">>).
 -define(PROFILES, <<"profiles">>).
 -define(PLACES, <<"places">>).
+-define(REPORTS, <<"reports">>).
 %% Far more than a cell should hold; beyond it the choice of the most prominent is arbitrary.
 -define(MAX_PLACES_READ, 200).
 -define(DUPLICATE_KEY, 11000).
@@ -169,6 +171,27 @@ places_in(Hash, Max) ->
             {ok, [#{name => N, kind => K} || {_, N, K} <- lists:sublist(Sorted, Max)]};
         {error, mongo_unavailable} ->
             {error, mongo_unavailable}
+    end.
+
+%%% Reports --------------------------------------------------------------------------------
+
+%% A message report (ADR-033), kept 30 days (the createdAt_ttl index). The reporter is not stored;
+%% the same Id again is the same report.
+-spec add_report(Id :: binary(), RoomId :: binary(), MessageId :: binary(), Reason :: binary()) ->
+    ok | {error, mongo_unavailable | write_failed}.
+add_report(Id, RoomId, MessageId, Reason) ->
+    Doc = #{
+        <<"_id">> => Id,
+        <<"roomId">> => RoomId,
+        <<"messageId">> => MessageId,
+        <<"reason">> => Reason,
+        <<"createdAt">> => os:timestamp()
+    },
+    case geo_mongo:insert_one(?REPORTS, Doc) of
+        {ok, _} -> ok;
+        {error, {write_failed, ?DUPLICATE_KEY}} -> ok;
+        {error, mongo_unavailable} -> {error, mongo_unavailable};
+        {error, {write_failed, _}} -> {error, write_failed}
     end.
 
 %%% Profiles -------------------------------------------------------------------------------

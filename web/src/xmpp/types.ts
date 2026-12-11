@@ -2,6 +2,8 @@ import type { BackoffPolicy } from './reconnect';
 
 export const MAX_MESSAGE_LENGTH = 2000;
 export const MAX_STATUS_LENGTH = 60;
+/** Slow mode (ADR-033): the server's min_message_interval (infra/mongooseim/mongooseim.toml.tmpl). */
+export const SLOW_MODE_MS = 2_000;
 export const MAX_NICK_LENGTH = 32;
 
 export interface ConnectionError {
@@ -88,7 +90,7 @@ export type XmppEvent =
 
 export type SendResult =
   | { ok: true; id: string }
-  | { ok: false; error: 'not-connected' | 'not-joined' | 'empty' | 'too-long' };
+  | { ok: false; error: 'not-connected' | 'not-joined' | 'empty' | 'too-long' | 'too-fast' };
 
 export interface XmppClient {
   getState(): ConnectionState;
@@ -115,6 +117,8 @@ export type WakeTrigger = 'visible' | 'online' | 'user';
 export interface XmppClientOptions {
   mucDomain: string;
   joinTimeoutMs?: number;
+  /** Minimum gap (ms) between our messages in one room. Default 0 (off). */
+  minSendIntervalMs?: number;
   maxNickRetries?: number;
   /** Messages per history page. Default 50 (= server max_result_limit). */
   mamPageSize?: number;

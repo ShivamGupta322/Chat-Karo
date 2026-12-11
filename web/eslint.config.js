@@ -47,10 +47,10 @@ const restrict = (...patterns) => ['error', { patterns }];
 // Network and storage are confined to src/api/ (ADR-019 D4). Flat config replaces a rule wholesale per
 // block, so each block below re-lists everything it still needs from these constants.
 const NET_MESSAGE = 'Only src/api/ may make network requests.';
-const STORAGE_MESSAGE = 'Only src/api/deviceCredential.ts may use browser storage.';
+const STORAGE_MESSAGE = 'Only src/api/deviceCredential.ts and src/api/blockList.ts may use browser storage.';
 const SOCKET_MESSAGE = 'Only src/xmpp/strophe/ may open WebSockets or event streams.';
 const BROWSER_STATE_MESSAGE =
-  'No cookies or Cache Storage: the only browser storage is src/api/deviceCredential.ts.';
+  'No cookies or Cache Storage: the only browser storage is src/api/deviceCredential.ts and src/api/blockList.ts.';
 const NET_GLOBALS = ['fetch', 'XMLHttpRequest'];
 const SOCKET_GLOBALS = ['WebSocket', 'EventSource'];
 const BROWSER_STATE_GLOBALS = ['caches', 'cookieStore'];
@@ -147,8 +147,8 @@ export default tseslint.config(
     },
   },
   {
-    // The only file that may use browser storage (still no network).
-    files: ['src/api/deviceCredential.ts'],
+    // The only files that may use browser storage (still no network).
+    files: ['src/api/deviceCredential.ts', 'src/api/blockList.ts'],
     rules: {
       'no-restricted-globals': restrictList(
         globalsRule(NET_GLOBALS, NET_MESSAGE),

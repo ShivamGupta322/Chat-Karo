@@ -102,6 +102,15 @@ MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl /docker-
 Open http://localhost:8000/?user=alice in one tab and http://localhost:8000/?user=bob in another, log in
 with `DEV_USER_PASSWORD` from `.env`, join `lobby@muc.chaterl.localhost` and chat.
 
+#### Reading reports
+
+Reported messages are kept 30 days, without the reporter (ADR-033). The message itself is in the room's archive for
+24 h only, so read reports daily:
+
+```bash
+docker compose exec -T mongo mongosh --quiet chaterl --eval 'db.reports.find().sort({createdAt: -1}).forEach(printjson)'
+```
+
 ### Web client (dev)
 
 ```bash

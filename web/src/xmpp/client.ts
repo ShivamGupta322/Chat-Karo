@@ -53,6 +53,8 @@ interface TrackedRoom {
   statuses: Map<string, string>;
   /** Our own status as last sent to this room. */
   sentStatus: string | null;
+  /** When we last sent a message here. */
+  lastSentAt: number | null;
   timer: ReturnType<typeof setTimeout> | null;
   /** Newest known stanza-id (live or history). Survives suspend/rejoin; drives the catch-up query. */
   lastSeenId: string | null;
@@ -872,6 +874,7 @@ export function createXmppClient(
         occupants: new Set(),
         statuses: new Map(),
         sentStatus: null,
+        lastSentAt: null,
         timer: null,
         lastSeenId: null,
         firstId: null,
@@ -913,6 +916,12 @@ export function createXmppClient(
       const room = rooms.get(roomJid);
       if (!room || room.state !== "joined")
         return { ok: false, error: "not-joined" };
+      const at = now();
+      const since = room.lastSentAt === null ? Infinity : at - room.lastSentAt;
+      // A clock set back must not lock the user out.
+      if (since >= 0 && since < (options.minSendIntervalMs ?? 0))
+        return { ok: false, error: "too-fast" };
+      room.lastSentAt = at;
       const id = newId();
       transport.send(buildGroupchat(roomJid, text, id));
       return { ok: true, id };

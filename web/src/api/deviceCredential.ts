@@ -1,4 +1,4 @@
-// The only file that touches browser storage (lint-enforced). The API token is never stored: the type has no field for it.
+// With blockList.ts, the only file that touches browser storage (lint-enforced). The API token is never stored: the type has no field for it.
 import { isValidNickname, isValidPassword, jidPattern } from './identityRules';
 
 export interface DeviceCredential {

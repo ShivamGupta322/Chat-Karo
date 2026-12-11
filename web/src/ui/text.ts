@@ -39,6 +39,7 @@ const SEND_ERRORS = {
   'too-long': `That message is too long (max ${MAX_MESSAGE_LENGTH} characters).`,
   'not-connected': "You're offline.",
   'not-joined': 'Join a room first.',
+  'too-fast': 'Slow mode: wait a moment, then send it again.',
 } satisfies Record<SendError, string>;
 
 /** Short reason for a rejected message. The server's own <text> is never rendered. */
@@ -131,6 +132,35 @@ export const HISTORY_TEXT = {
   loadingEarlier: 'Loading earlier messages…',
   earlierFailed: "Couldn't load earlier messages.",
   gapTruncated: "Some messages from while you were away couldn't be loaded.",
+} as const;
+
+export const MODERATION_TEXT = {
+  options: (nick: string) => `Report or block ${nick}`,
+  dialogTitle: (nick: string) => `Message from ${nick}`,
+  reportWhy: "What's wrong with it?",
+  reasons: {
+    spam: 'Spam',
+    harassment: 'Harassment or threats',
+    inappropriate: 'Hateful or sexual content',
+    other: 'Something else',
+  },
+  report: 'Send report',
+  results: {
+    ok: "Thanks, the report was sent. Your name isn't kept with it.",
+    'too-many': "You've sent several reports. Try again in a minute.",
+    failed: "Couldn't send the report. Try again.",
+  },
+  close: 'Close',
+  block: (nick: string) => `Block ${nick}`,
+  blockShort: 'Block',
+  blocked: 'Blocked',
+  blockedPeople: (n: number) => `Blocked people (${n})`,
+  unblock: (nick: string) => `Unblock ${nick}`,
+  unblockShort: 'Unblock',
+  mute: 'Mute room',
+  unmute: 'Unmute room',
+  allHidden: 'Messages from people you blocked are hidden.',
+  muted: 'You muted this room. Unmute it to see its messages.',
 } as const;
 
 export const STATUS_TEXT = {

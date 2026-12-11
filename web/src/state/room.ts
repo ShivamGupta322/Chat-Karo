@@ -6,7 +6,7 @@ export const MAX_TIMELINE = 500;
 
 export type TimelineItem =
   | { kind: 'message'; message: ChatMessage }
-  | { kind: 'notice'; id: string; text: string; at: number };
+  | { kind: 'notice'; id: string; text: string; at: number; /** who it is about */ nick?: string };
 
 /**
  * History bookkeeping. insertAt is the timeline index where the next history batch lands: the timeline
@@ -58,9 +58,9 @@ export const initialRoomState: RoomState = {
 
 let noticeSeq = 0;
 
-function notice(text: string): TimelineItem {
+function notice(text: string, nick?: string): TimelineItem {
   noticeSeq += 1;
-  return { kind: 'notice', id: `notice-${noticeSeq}`, text, at: Date.now() };
+  return { kind: 'notice', id: `notice-${noticeSeq}`, text, at: Date.now(), ...(nick !== undefined && { nick }) };
 }
 
 type Placed = Pick<RoomState, 'timeline' | 'history'>;
@@ -279,7 +279,7 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
       if (state.status !== 'joined' || event.isSelf) {
         return occupants === state.occupants ? state : { ...state, occupants };
       }
-      return { ...state, occupants, ...append(state, [notice(`${event.nick} joined`)]) };
+      return { ...state, occupants, ...append(state, [notice(`${event.nick} joined`, event.nick)]) };
     }
     case 'occupant-status': {
       return { ...state, statuses: withStatus(state.statuses, event.nick, event.status) };
@@ -288,7 +288,7 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
       const statuses = withStatus(state.statuses, event.nick, null);
       const occupants = state.occupants.filter((n) => n !== event.nick);
       if (state.status !== 'joined') return { ...state, occupants, statuses };
-      return { ...state, occupants, statuses, ...append(state, [notice(`${event.nick} left`)]) };
+      return { ...state, occupants, statuses, ...append(state, [notice(`${event.nick} left`, event.nick)]) };
     }
     case 'history-loading': {
       const h = state.history;

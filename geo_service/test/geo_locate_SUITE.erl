@@ -23,7 +23,11 @@
     places_in_cell/1,
     places_rejects/1,
     places_bucket_429/1,
-    places_mongo_down_503/1
+    places_mongo_down_503/1,
+    report_saved_once/1,
+    report_rejects/1,
+    report_bucket_429/1,
+    report_mongo_down_503/1
 ]).
 -export([
     janitor_retires_idle_empty_room/1,
@@ -185,6 +189,8 @@ all() ->
         owner_restart_forgets,
         places_in_cell,
         places_rejects,
+        report_saved_once,
+        report_rejects,
         {group, reconcile},
         {group, expiry},
         {group, periodic},
@@ -197,8 +203,8 @@ all() ->
 
 groups() ->
     [
-        {mongo_down, [], [mongo_unavailable_503, places_mongo_down_503]},
-        {rate, [], [places_bucket_429 | rate_cases()]},
+        {mongo_down, [], [mongo_unavailable_503, places_mongo_down_503, report_mongo_down_503]},
+        {rate, [], [places_bucket_429, report_bucket_429 | rate_cases()]},
         {reconcile, [], [
             reconcile_revokes_absent_after_restart,
             reconcile_adopts_present_then_move_revokes,
@@ -278,6 +284,7 @@ init_per_group(rate, Config) ->
     start_app(hosts(), ?config(fake_port, Config), 3600000, [
         {rate_locate, {3, 1000}},
         {rate_places, {2, 60000}},
+        {rate_report, {2, 60000}},
         {jump_max_speed_mps, 100},
         {jump_reset_after_ms, 60000}
     ]),
@@ -597,6 +604,80 @@ places_bucket_429(_Config) ->
 
 places_mongo_down_503(_Config) ->
     {503, Headers, _} = places(<<"{\"cell\":\"u4pruyd\"}">>),
+    <<"5">> = maps:get(<<"retry-after">>, Headers).
+
+report_saved_once(_Config) ->
+    {200, _, _} = locate(?BODY_A),
+    Body = report_body(<<"r_nbb4vyrjjtcyurctiqll4i5p6l">>, <<"CL2O6VH0J1G1">>, <<"spam">>),
+    Token = token(),
+    {204, Headers, <<>>} = report(Token, Body),
+    <<"no-store">> = maps:get(<<"cache-control">>, Headers),
+    {ok, [Doc]} = geo_mongo:find(<<"reports">>, #{}, #{}, 10),
+    %% Exactly these: not the reporter, no cell, no nickname (ADR-033).
+    [<<"_id">>, <<"createdAt">>, <<"messageId">>, <<"reason">>, <<"roomId">>] =
+        lists:sort(maps:keys(Doc)),
+    #{
+        <<"roomId">> := <<"r_nbb4vyrjjtcyurctiqll4i5p6l">>,
+        <<"messageId">> := <<"CL2O6VH0J1G1">>,
+        <<"reason">> := <<"spam">>,
+        <<"createdAt">> := {_, _, _}
+    } = Doc,
+    %% the same report again changes nothing; another user's, or another message, is another one
+    {204, _, _} = report(Token, Body),
+    {ok, [Doc]} = geo_mongo:find(<<"reports">>, #{}, #{}, 10),
+    {204, _, _} = report(token(), Body),
+    {204, _, _} = report(
+        Token, report_body(<<"r_nbb4vyrjjtcyurctiqll4i5p6l">>, <<"other">>, <<"other">>)
+    ),
+    {ok, Docs} = geo_mongo:find(<<"reports">>, #{}, #{}, 10),
+    3 = length(Docs).
+
+report_rejects(_Config) ->
+    {200, _, _} = locate(?BODY_A),
+    Room = <<"r_nbb4vyrjjtcyurctiqll4i5p6l">>,
+    Good = report_body(Room, <<"m1">>, <<"spam">>),
+    Json = [
+        {"content-type", "application/json"},
+        {"content-length", integer_to_list(byte_size(Good))}
+    ],
+    {401, _, ?BODY_401} = geo_ct_http:request("POST", "/api/report", Json, Good),
+    {405, Allow, _} = geo_ct_http:request("GET", "/api/report", [], <<>>),
+    <<"POST">> = maps:get(<<"allow">>, Allow),
+    {400, _, _} = geo_ct_http:request("POST", "/api/report?x=1", [auth(token()) | Json], Good),
+    {413, _, _} = report(token(), binary:copy(<<" ">>, 513)),
+    %% a room nobody has been placed in
+    {404, _, _} = report(
+        token(), report_body(binary:replace(Room, <<"nbb">>, <<"aaa">>), <<"m1">>, <<"spam">>)
+    ),
+    [
+        {400, _, _} = report(token(), Bad)
+     || Bad <- [
+            <<"nope">>,
+            <<"{}">>,
+            report_body(<<"lobby">>, <<"m1">>, <<"spam">>),
+            report_body(Room, <<>>, <<"spam">>),
+            report_body(Room, binary:copy(<<"a">>, 129), <<"spam">>),
+            report_body(Room, <<"a b">>, <<"spam">>),
+            report_body(Room, <<"m1">>, <<"boring">>),
+            report_body(Room, #{<<"$gt">> => <<>>}, <<"spam">>),
+            report_body(Room, <<"m1">>, 7),
+            binary:replace(Good, <<"}">>, <<",\"x\":1}">>),
+            binary:replace(Good, <<"@">>, <<"@evil.">>)
+        ]
+    ],
+    {ok, []} = geo_mongo:find(<<"reports">>, #{<<"messageId">> => <<"m1">>}, #{}, 10).
+
+report_bucket_429(_Config) ->
+    Token = token(),
+    {400, _, _} = report(Token, <<"{}">>),
+    {400, _, _} = report(Token, <<"{}">>),
+    {429, Headers, _} = report(Token, <<"{}">>),
+    true = binary_to_integer(maps:get(<<"retry-after">>, Headers)) > 0.
+
+report_mongo_down_503(_Config) ->
+    {503, Headers, _} = report(
+        token(), report_body(<<"r_nbb4vyrjjtcyurctiqll4i5p6l">>, <<"m1">>, <<"spam">>)
+    ),
     <<"5">> = maps:get(<<"retry-after">>, Headers).
 
 method_405(_Config) ->
@@ -2245,6 +2326,27 @@ locate(Body) ->
         "/api/locate",
         [
             auth(token()),
+            {"content-type", "application/json"},
+            {"content-length", integer_to_list(byte_size(Body))}
+        ],
+        Body
+    ).
+
+report_body(RoomId, MessageId, Reason) ->
+    iolist_to_binary(
+        json:encode(#{
+            <<"room_jid">> => <<RoomId/binary, "@muc.chaterl.localhost">>,
+            <<"message_id">> => MessageId,
+            <<"reason">> => Reason
+        })
+    ).
+
+report(Token, Body) ->
+    geo_ct_http:request(
+        "POST",
+        "/api/report",
+        [
+            auth(Token),
             {"content-type", "application/json"},
             {"content-length", integer_to_list(byte_size(Body))}
         ],

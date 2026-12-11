@@ -160,7 +160,13 @@ describe('no protocol jargon in user-facing text', () => {
 describe('area and dev-location text', () => {
   const JARGON = /geohash|jid|muc|cell|coordinate/i;
   const strings = (o: Record<string, unknown>): string[] =>
-    Object.values(o).map((v) => (typeof v === 'function' ? (v as (s: string) => string)('u4pruyd') : String(v)));
+    Object.entries(o).map(([k, v]) => {
+      if (typeof v !== 'function') return String(v);
+      // The place-name helpers take a list of names; every other helper one string.
+      if (k === 'placeLabel') return (v as (c: string, p: readonly string[]) => string)('u4pruyd', ['Central Library']);
+      if (k === 'alsoHere') return (v as (p: readonly string[]) => string)(['Central Library']);
+      return (v as (s: string) => string)('u4pruyd');
+    });
 
   it.each(strings(AREA_TEXT))('AREA_TEXT %s has no jargon', (text) => {
     expect(text).not.toMatch(JARGON);

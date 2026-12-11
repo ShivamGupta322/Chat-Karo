@@ -86,6 +86,7 @@
     trusted_proxies
     | rate_locate
     | rate_places
+    | rate_report
     | rate_session
     | rate_renew
     | jump_max_speed_mps
@@ -473,7 +474,7 @@ room_janitor() ->
 %% The limits live in the application environment (defaults in geo_service.app.src, repeated here
 %% for a module used without the application loaded), never in .env, except the trusted proxies
 %% (GEO_TRUSTED_PROXIES, an address list that is deployment-specific). Validation order:
-%% trusted_proxies, rate_locate, rate_places, rate_session, rate_renew, jump_max_speed_mps,
+%% trusted_proxies, rate_locate, rate_places, rate_report, rate_session, rate_renew, jump_max_speed_mps,
 %% jump_reset_after_ms, rate_sweep_interval_ms, rate_max_rows. Errors name the key only, never the value (proxy addresses
 %% are infrastructure details).
 -spec rate() -> {ok, geo_rate:cfg()} | {error, {bad_config, rate_key()}}.
@@ -484,6 +485,7 @@ rate() ->
             bad_rate(trusted_proxies, parse_trusted_proxies(Get(trusted_proxies, ""))),
         {ok, Locate} ?= bad_rate(rate_locate, parse_bucket(Get(rate_locate, {10, 5000}))),
         {ok, Places} ?= bad_rate(rate_places, parse_bucket(Get(rate_places, {20, 3000}))),
+        {ok, Report} ?= bad_rate(rate_report, parse_bucket(Get(rate_report, {5, 60000}))),
         {ok, Session} ?= bad_rate(rate_session, parse_bucket(Get(rate_session, {10, 60000}))),
         {ok, Renew} ?= bad_rate(rate_renew, parse_bucket(Get(rate_renew, {20, 6000}))),
         {ok, Speed} ?=
@@ -500,7 +502,13 @@ rate() ->
         {ok, MaxRows} ?=
             bad_rate(rate_max_rows, int_in(Get(rate_max_rows, 100000), 1000, 10000000)),
         {ok, #{
-            buckets => #{locate => Locate, places => Places, session => Session, renew => Renew},
+            buckets => #{
+                locate => Locate,
+                places => Places,
+                report => Report,
+                session => Session,
+                renew => Renew
+            },
             max_speed_mps => Speed,
             reset_after_ms => Reset,
             sweep_interval_ms => Sweep,

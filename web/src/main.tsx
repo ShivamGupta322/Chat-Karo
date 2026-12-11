@@ -2,8 +2,10 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import {
+  createBlockListStore,
   createCredentialStore,
   createHttp,
+  createReportApi,
   createSessionApi,
   createTokenManager,
 } from './api';
@@ -15,8 +17,10 @@ import { parseConfig } from './config';
 import { createPlaceDirectory, createRoomAssigner, PlacesProvider, RoomAssignerProvider } from './geo';
 import './index.css';
 import { IdentityProvider } from './state/IdentityProvider';
+import { createBlockList } from './state/moderation';
+import { ModerationProvider } from './state/ModerationProvider';
 import { createIdentityController } from './state/identityController';
-import { createXmppClient, XmppProvider } from './xmpp';
+import { createXmppClient, SLOW_MODE_MS, XmppProvider } from './xmpp';
 import { createStropheTransport } from './xmpp/strophe/stropheTransport';
 
 const container = document.getElementById('root');
@@ -45,6 +49,7 @@ if (!result.ok) {
   // Everything long-lived is built once, outside React, so StrictMode cannot create two.
   const client = createXmppClient(createStropheTransport(config.xmppWsUrl), {
     mucDomain: config.mucDomain,
+    minSendIntervalMs: SLOW_MODE_MS,
   });
   const http = createHttp({ baseUrl: config.apiUrl });
   const session = createSessionApi(http, { xmppDomain: config.xmppDomain });
@@ -53,6 +58,10 @@ if (!result.ok) {
   const locate = createLocateApi({ http, tokens, mucDomain: config.mucDomain });
   const assigner = createRoomAssigner({ locate });
   const places = createPlaceDirectory(createPlacesApi({ http, tokens }));
+  const moderation = {
+    blocks: createBlockList(createBlockListStore({ slot: devSlot.slot })),
+    report: createReportApi({ http, tokens }).report,
+  };
   const identity = createIdentityController({ client, credentials, session, tokens });
   // Before the first render: a returning device shows "Signing you in" at once, never a flash of Welcome.
   identity.start();
@@ -63,7 +72,9 @@ if (!result.ok) {
         <IdentityProvider controller={identity}>
           <RoomAssignerProvider assigner={assigner}>
             <PlacesProvider directory={places}>
-              <App mapTileUrl={config.mapTileUrl} />
+              <ModerationProvider moderation={moderation}>
+                <App mapTileUrl={config.mapTileUrl} />
+              </ModerationProvider>
             </PlacesProvider>
           </RoomAssignerProvider>
         </IdentityProvider>

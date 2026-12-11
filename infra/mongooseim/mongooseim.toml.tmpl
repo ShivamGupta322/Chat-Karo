@@ -123,6 +123,10 @@
   # that collide after a restart → duplicate_key, messages dropped). Any user shaper makes it keep the record.
   # The shaper is deliberately generous so it never throttles real chat. See ADR-011.
   user_message_shaper = "muc_user_msg"
+  # Slow mode (ADR-033): seconds between one person's messages in one room. A message that comes too soon is held
+  # back until the time is up; another one meanwhile is refused (the client shows "you're sending too fast").
+  # The web client waits as long by itself: SLOW_MODE_MS in web/src/xmpp/types.ts. Change them together.
+  min_message_interval = 2
 
 [modules.mod_mam]
   backend = "rdbms"

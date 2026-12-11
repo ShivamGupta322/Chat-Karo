@@ -192,7 +192,7 @@ Carry-forward from 4c (ADR-027):
 - [x] Range picker (Block / Neighborhood / Area; ADR-030)
 - [x] Named places: seed script + `/api/places` + place-labelled rooms (ADR-031)
 - [x] Rich presence statuses (ADR-032)
-- [ ] Moderation: block, report, mute room, per-room slow mode
+- [x] Moderation: block, report, mute room, per-room slow mode (ADR-033)
 - **Demo:** the full product story
 
 ## Phase 6 — Polish & ship

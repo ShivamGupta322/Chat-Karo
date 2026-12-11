@@ -1,13 +1,17 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppHeader } from "../components/AppHeader";
 import { AreaPanel } from "../components/AreaPanel";
+import { BlockedList } from "../components/BlockedList";
 import { ConnectionBanner } from "../components/ConnectionBanner";
 import { Composer } from "../components/Composer";
 import { HistoryStatus } from "../components/HistoryStatus";
 import { MessageList } from "../components/MessageList";
 import { OccupantList } from "../components/OccupantList";
+import { ReportDialog } from "../components/ReportDialog";
 import { StatusPicker } from "../components/StatusPicker";
 import { DevLocationPicker, useArea, useEnteredNotice, usePlaceNames, useRoomAssignment } from "../geo";
+import { isBlocked } from "../state/moderation";
+import { useModeration } from "../state/ModerationProvider";
 import { useRoomStore } from "../state/room";
 import { useSessionStore } from "../state/session";
 import { ACCESS_FAILURES, useAccessRecovery } from "../state/useAccessRecovery";
@@ -16,9 +20,10 @@ import {
   AREA_TEXT,
   CONNECTION_TEXT,
   HISTORY_TEXT,
+  MODERATION_TEXT,
   describeJoinFailure,
 } from "../ui/text";
-import { useXmppClient } from "../xmpp";
+import { useXmppClient, type ChatMessage } from "../xmpp";
 
 export function Chat({
   mapTileUrl,
@@ -36,6 +41,10 @@ export function Chat({
   const connection = useSessionStore((s) => s.connection);
   const room = useRoomStore();
   const area = useArea();
+  const { blocks, blocked, report } = useModeration();
+  // Which room is muted is a trace of where the user was: kept for this page only (ADR-033).
+  const [mutedRooms, setMutedRooms] = useState<readonly string[]>([]);
+  const [target, setTarget] = useState<ChatMessage | null>(null);
 
   // geo_service picks the room for the committed cell (ADR-019 D3); the previous room is kept until it answers.
   const cell = area.state.status === "located" ? area.state.cell : null;
@@ -62,6 +71,16 @@ export function Chat({
   // Never show another room's data: until the store has switched to the desired room, show nothing of it.
   const current = room.roomJid !== null && room.roomJid === desiredRoomJid;
   const joined = current && room.status === "joined";
+  const muted = joined && mutedRooms.includes(desiredRoomJid);
+  const visible = useMemo(
+    () =>
+      room.timeline.filter((item) => {
+        if (item.kind === "notice") return item.nick === undefined || !isBlocked(blocked, item.nick);
+        const { nick, isOwn } = item.message;
+        return isOwn || nick === null || !isBlocked(blocked, nick);
+      }),
+    [room.timeline, blocked],
+  );
   // The room's own cell, so the label stays correct while a switch is pending.
   const label = assignment.room
     ? AREA_TEXT.placeLabel(assignment.room.cell, placeNames(assignment.room.cell))
@@ -179,6 +198,19 @@ export function Chat({
             >
               {statusLine}
             </p>
+            {joined && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMutedRooms((rooms) =>
+                    muted ? rooms.filter((r) => r !== desiredRoomJid) : [...rooms, desiredRoomJid],
+                  );
+                }}
+                className="rounded-lg border border-field bg-surface px-3 py-1 text-sm hover:bg-surface-sunken"
+              >
+                {muted ? MODERATION_TEXT.unmute : MODERATION_TEXT.mute}
+              </button>
+            )}
             {showRejoin && (
               <button
                 type="button"
@@ -201,7 +233,7 @@ export function Chat({
             aria-label="Chat"
             className="min-w-0 rounded-2xl border border-line bg-surface shadow-sm md:flex md:min-h-0 md:flex-1 md:flex-col"
           >
-            {joined && (
+            {joined && !muted && (
               <HistoryStatus
                 history={room.history}
                 onRetry={() => {
@@ -210,10 +242,12 @@ export function Chat({
               />
             )}
             <MessageList
-              items={current ? room.timeline : []}
+              items={current && !muted ? visible : []}
+              onOptions={setTarget}
               busy={current && room.history.loading}
               earlier={
                 joined &&
+                !muted &&
                 room.history.canLoadEarlier &&
                 !room.history.loading &&
                 !room.history.failed
@@ -225,11 +259,17 @@ export function Chat({
                     }
                   : null
               }
-              emptyText={emptyText}
+              emptyText={
+                muted
+                  ? MODERATION_TEXT.muted
+                  : joined && room.timeline.length > 0
+                    ? MODERATION_TEXT.allHidden
+                    : emptyText
+              }
             />
             <div className="border-t border-line p-3 sm:p-4">
               <Composer
-                disabled={!joined}
+                disabled={!joined || muted}
                 onSend={(body) =>
                   room.roomJid === null
                     ? { ok: false, error: "not-joined" }
@@ -244,7 +284,10 @@ export function Chat({
             occupants={current ? room.occupants : []}
             selfNick={room.nick}
             statuses={current ? room.statuses : undefined}
+            isBlocked={(nick) => isBlocked(blocked, nick)}
+            onBlock={blocks.block}
           />
+          <BlockedList blocked={blocked} onUnblock={blocks.unblock} />
           {joined && (
             <StatusPicker
               status={room.nick === null ? null : (room.statuses[room.nick] ?? null)}
@@ -255,6 +298,21 @@ export function Chat({
           )}
         </div>
       </main>
+      {target !== null && target.nick !== null && (
+        <ReportDialog
+          key={target.id}
+          nick={target.nick}
+          onReport={(reason) => report(target.roomJid, target.id, reason)}
+          onBlock={() => {
+            if (target.nick !== null) blocks.block(target.nick);
+            setTarget(null);
+            statusRef.current?.focus({ preventScroll: true });
+          }}
+          onClose={() => {
+            setTarget(null);
+          }}
+        />
+      )}
     </div>
   );
 }

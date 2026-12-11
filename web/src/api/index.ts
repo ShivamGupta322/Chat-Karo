@@ -17,6 +17,10 @@ export { RENEW_TIMEOUT_MS, SESSION_TIMEOUT_MS, createSessionApi } from './sessio
 export type { CreatedSession, RenewedSession, SessionApi } from './session';
 export { CREDENTIAL_KEY, createCredentialStore } from './deviceCredential';
 export type { CredentialStore, DeviceCredential } from './deviceCredential';
+export { MAX_BLOCKED, createBlockListStore } from './blockList';
+export type { BlockListStore } from './blockList';
+export { REPORT_REASONS, createReportApi } from './report';
+export type { ReportApi, ReportReason, ReportResult } from './report';
 export { browserOnline, createTokenManager } from './tokenManager';
 export type {
   OnlineSource,

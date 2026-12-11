@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import type { TimelineItem } from '../state/room';
-import { HISTORY_TEXT } from '../ui/text';
+import { HISTORY_TEXT, MODERATION_TEXT } from '../ui/text';
+import type { ChatMessage } from '../xmpp';
 import { nextScrollTop, type ScrollSnapshot } from './scrollAnchor';
 import { toTimelineRows, type TimelineRow } from './timelineRows';
 
@@ -11,6 +12,8 @@ export interface MessageListProps {
   busy?: boolean;
   /** null/undefined = "Load earlier" not offered */
   earlier?: { status: 'idle' | 'loading' | 'failed'; onLoad: () => void } | null;
+  /** Offers report and block on other people's messages. */
+  onOptions?: (message: ChatMessage) => void;
 }
 
 const NEAR_BOTTOM_PX = 80;
@@ -21,8 +24,10 @@ function time(ms: number): string {
 
 function MessageRow({
   row,
+  onOptions,
 }: {
   row: Extract<TimelineRow, { kind: 'message' }>;
+  onOptions?: (message: ChatMessage) => void;
 }): React.JSX.Element {
   const m = row.message;
   const own = m.isOwn;
@@ -58,6 +63,18 @@ function MessageRow({
         )}
         <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
       </div>
+      {onOptions !== undefined && !own && m.nick !== null && (
+        <button
+          type="button"
+          aria-label={MODERATION_TEXT.options(m.nick)}
+          onClick={() => {
+            onOptions(m);
+          }}
+          className="ml-1 size-7 shrink-0 self-center rounded-full text-ink-muted hover:bg-surface-sunken"
+        >
+          <span aria-hidden="true">⋯</span>
+        </button>
+      )}
     </li>
   );
 }
@@ -83,6 +100,7 @@ export function MessageList({
   emptyText,
   busy,
   earlier,
+  onOptions,
 }: MessageListProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
@@ -218,7 +236,7 @@ export function MessageList({
               </li>
             );
           }
-          return <MessageRow key={row.key} row={row} />;
+          return <MessageRow key={row.key} row={row} onOptions={onOptions} />;
         })}
       </ol>
     </div>

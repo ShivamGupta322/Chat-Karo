@@ -55,6 +55,8 @@ describe('architecture boundaries', { timeout: 60_000 }, () => {
       ['http.ts', 'src/api/http.ts', "localStorage.getItem('k');"],
       ['sessionStorage in deviceCredential', 'src/api/deviceCredential.ts', "sessionStorage.getItem('k');"],
       ['indexedDB in deviceCredential', 'src/api/deviceCredential.ts', "indexedDB.open('k');"],
+      ['sessionStorage in blockList', 'src/api/blockList.ts', "sessionStorage.getItem('k');"],
+      ['fetch in blockList', 'src/api/blockList.ts', "fetch('/x');"],
       ['fetch in deviceCredential', 'src/api/deviceCredential.ts', "fetch('/x');"],
     ])('storage or network misuse in %s -> no-restricted-globals', async (_name, rel, code) => {
       expect(await rulesFor(rel, code)).toContain('no-restricted-globals');
@@ -152,9 +154,9 @@ describe('architecture boundaries', { timeout: 60_000 }, () => {
       expect(ids).toEqual([]);
     });
 
-    it('allows localStorage in src/api/deviceCredential.ts', async () => {
+    it.each(['src/api/deviceCredential.ts', 'src/api/blockList.ts'])('allows localStorage in %s', async (file) => {
       const ids = await rulesFor(
-        'src/api/deviceCredential.ts',
+        file,
         "localStorage.getItem('k'); window.localStorage.getItem('k');",
       );
       expect(ids).toEqual([]);

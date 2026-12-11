@@ -210,7 +210,7 @@ room's 321 presence to `room-left` reason `removed` ("Moving you to your new are
 | `geo_config` | The only reader of app env; validates `http_ip` / `http_port`, the `mongo_*` keys, `session/0` (JWT secret, XMPP domain, admin API) and `rate/0` (limits, jump parameters, `GEO_TRUSTED_PROXIES`) |
 | `geo_http` | Embedded ranch listener and routes |
 | `geo_http_reply` | JSON replies and security headers |
-| `geo_http_*` | Cowboy handlers: `health`, `ready`, `not_found`, `session`, `session_renew`, `locate`, `places`, and later `report` |
+| `geo_http_*` | Cowboy handlers: `health`, `ready`, `not_found`, `session`, `session_renew`, `locate`, `places`, `report` |
 | `geo_http_session` | `POST /api/session`: body read, then one guarded section (nickname check, account creation, reply); logs only `session_crashed` (sanitised summary); never the body or the generated password |
 | `geo_http_session_renew` | `POST /api/session/renew`: body read, then one guarded section (credential check, token, reply); logs only `renew_crashed` (sanitised summary); never the body |
 | `geo_http_locate` | `POST /api/locate`: auth, body read, then one guarded section (cell, rooms upsert, reply); logs only `locate_crashed` / `locate_store_failed` |
@@ -267,7 +267,7 @@ Errors: `{error: "<code>", message: "<human text>"}` with proper HTTP status.
 //          expiresAt_ttl (expireAfterSeconds 0: orphaned pending reservations free their nickname)
 
 // reports
-{ _id, roomId, messageId, reporter, reason, createdAt }
+{ _id, roomId, messageId, reason, createdAt }   // _id = HMAC(reporter, room, message); the reporter is not stored (ADR-033)
 // indexes: createdAt TTL 30 days
 ```
 
@@ -295,7 +295,7 @@ web/src/
 ├── api/         the only place that makes network requests (a leaf: imports nothing from the rest of src/; lint-enforced):
 │                http.ts (createHttp: the only fetch caller, timeout/abort, never throws), session.ts (create / renew,
 │                response validation), tokenManager.ts (memory-only JWT, renew at 80%, getToken / withToken),
-│                deviceCredential.ts (the only browser-storage user), nickname.ts, identityRules.ts (shared shape rules),
+│                deviceCredential.ts and blockList.ts (the only browser-storage users), nickname.ts, identityRules.ts (shared shape rules),
 │                locate.ts, places.ts (POST /api/locate, /api/places; imported only by geo/ and main.tsx, lint-enforced),
 │                devIdentitySlot.ts (dev only: ?identity=<slot>), index.ts (public entry)
 ├── state/       Zustand stores: session, room, identity (nickname, intent, token status; never a password or token),
