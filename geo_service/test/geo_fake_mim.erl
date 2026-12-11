@@ -6,6 +6,7 @@
 %% Modes (set per test case):
 %%   ok            register and remove succeed
 %%   exists        register answers "exists", remove succeeds
+%%   full          register answers "limit_per_domain_exceeded" (auth.max_users_per_domain)
 %%   unauthorized  every request is 401 wrong_credentials
 %%   http503       every request is 503
 %%   slow          register answers ok after 7 s (longer than the client timeout)
@@ -105,6 +106,7 @@ port() -> ranch:get_port(?LISTENER).
 -type mode() ::
     ok
     | exists
+    | full
     | unauthorized
     | http503
     | slow
@@ -382,6 +384,8 @@ respond(Mode, configure, #{<<"room">> := Room, <<"config">> := Config}, Req) ->
     end;
 respond(_Mode, exit, _Vars, Req) ->
     reply(200, muc_data(<<"exitRoom">>, <<"Exit room request sent">>), Req);
+respond(full, register, _Vars, Req) ->
+    reply(200, gql_error(<<"limit_per_domain_exceeded">>), Req);
 respond(exists, register, _Vars, Req) ->
     reply(200, gql_error(<<"exists">>), Req);
 respond(

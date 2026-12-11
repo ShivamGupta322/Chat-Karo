@@ -4,7 +4,8 @@
 # Docs: https://esl.github.io/MongooseDocs/6.2.1/configuration/configuration-files/
 
 [general]
-  loglevel = "warning"
+  # warning in dev; the production overlay sets error (a denied room creation logs the probed name at warning).
+  loglevel = "{{MIM_LOGLEVEL}}"
   hosts = ["{{XMPP_DOMAIN}}"]
   default_server_domain = "{{XMPP_DOMAIN}}"
   registration_timeout = "infinity"
@@ -59,6 +60,8 @@
 
 [auth]
   password.format = "scram"
+  # Backstop against mass sign-up (ADR-035): accounts per domain. A number, or "infinity" in dev.
+  max_users_per_domain = {{MIM_MAX_USERS}}
 
   [auth.rdbms]
 

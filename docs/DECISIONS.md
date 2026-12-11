@@ -2046,3 +2046,25 @@ listRoomAffiliations` / `listRoomUsers` and `muc_room_aff` row counts per test l
 - A hand-written XMPP client can use a nickname that is not its own in a room where that person is absent, and so get them blocked.
 - The report names the message by its archive id, and the archive is purged after 24 h (ADR-029): reports must be read within a day.
 - There is no moderator screen: reports are read with mongosh.
+
+## ADR-034 — CI on GitHub Actions
+**Status:** Accepted (Phase 6, slice 1, 2026-12-12; built without the supervisor at the user's request).
+**Decision:** One workflow, `.github/workflows/ci.yml`, on pushes to `main`, pull requests and by hand. Three parallel jobs:
+- **geo_service:** OTP 28.4.2 (the release image's version) and rebar3 3.28.0 through `erlef/setup-beam`, with a `mongo:7` service on port 27018 for the Common Test suites. Steps: `fmt --check`, `compile`, `eunit`, `ct`, `dialyzer`. The rebar3 cache and `_build` (with the PLT) are cached by `rebar.lock`. CT logs are uploaded when a step fails.
+- **web:** Node 24, `npm ci`, lint, typecheck, Vitest, production build (with `.env.example` as `.env`, for the VITE_* values).
+- **images:** `docker compose config` with `.env.example`, and a build of the geo_service release image.
+Read-only token (`permissions: contents: read`); a newer push cancels the run in progress.
+**Residuals:** actions are pinned by major tag, not by commit SHA (pin them before the repository takes outside contributions). The MongooseIM config is not started in CI; it is checked by hand against the 6.2.1 docs.
+
+## ADR-035 — Production stack: Caddy in front, one overlay file
+**Status:** Accepted (Phase 6, slice 2, 2026-12-12; built without the supervisor at the user's request; the design was chosen by Claude).
+**Decision:**
+- `docker-compose.prod.yml` goes on top of the base file. It unpublishes MongoDB, MongooseIM and geo_service and adds `web`: the static client build (`web/Dockerfile`, Node 24 build stage, VITE_* as build arguments) inside a `caddy:2.10-alpine` image. Caddy serves the app and proxies `/api/*` to geo_service and `/ws-xmpp` to MongooseIM, all on one origin (no CORS). A domain as `SITE_ADDRESS` gets a Let's Encrypt certificate automatically, so XMPP reaches the internet only as WSS through Caddy; c2s 5222 and its fake certificate stay inside Docker.
+- Headers: HSTS, a strict CSP (scripts, styles and connections from the app's own origin only, plus `wss://` to it), no framing, no referrer, geolocation for the app itself only, no `Server` header. Hashed assets are cached for a year, the page is revalidated.
+- No access log. Error lines are filtered: no client address, port or headers.
+- Caddy has a fixed address (172.29.53.10 on the 172.29.53.0/24 network) and is geo_service's only trusted proxy, so the per-address sign-up limit (ADR-026) sees real visitors. Caddy itself trusts no proxy: a client's X-Forwarded-For is replaced, never believed (checked: 11 requests with 11 forged addresses shared one bucket).
+- MongooseIM: the image's `vm.args` has the public cookie `mongooseim` and its start script never applies `CLUSTER_COOKIE`. The entrypoint now writes a random cookie at every start (single node; `mongooseimctl` reads the same file). `loglevel` comes from `MIM_LOGLEVEL` (production `error`, so a denied room creation no longer logs the probed name), `auth.max_users_per_domain` from `MIM_MAX_USERS` (production 10000, dev none). Both are checked against fixed patterns.
+- Over the account limit MongooseIM answers `limit_per_domain_exceeded`; geo_service maps it to `full`: sign-up answers 503, no account to remove, one `signup_limit_reached` warning.
+- geo_service already runs with a random Erlang cookie (relx creates one when vm.args sets none).
+**Verified locally** (Docker Desktop, `SITE_ADDRESS=http://localhost`, host port 8088): headers as above; `/api` and the WebSocket upgrade (101) through Caddy; host ports 8080, 5280, 5222 and 27018 closed; random cookie with a working `mongooseimctl`; `loglevel = "error"`; sign-up 503 at a limit of 3; sign-up, locate and places through Caddy; the app signs up and connects over XMPP. Not verified: Let's Encrypt (needs a public domain), joining a room in the browser through Caddy (the browser pane blocks location and the production build has no test spots).
+**Residuals:** dev and production use different network settings, so switching on one machine needs a `docker compose down`. The MongooseIM cold-boot race after a Docker daemon restart (3h note) is still open. Service disco is still answered to any user (ADR-023 carry-forward).

@@ -2,6 +2,8 @@
 
 _Location-based chat (codebase: chatErl)_
 
+[![CI](https://github.com/ShivamGupta322/Chat-Karo/actions/workflows/ci.yml/badge.svg)](https://github.com/ShivamGupta322/Chat-Karo/actions/workflows/ci.yml)
+
 **Chat with the people around you.** Open the app and you're in a live chat for the area you're standing
 in — a campus, a café, a conference hall. No friend list, no invites. Walk away and you leave the room.
 
@@ -164,6 +166,10 @@ MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl --eval '
 8. See the room geo_service made: `MSYS_NO_PATHCONV=1 docker compose exec -T mongo mongosh --quiet chaterl --eval 'db.rooms.find({precision:7}).toArray()'`
 
 The test-location panel only exists in the dev server, not in a production build.
+
+## Deploying
+
+See [docs/DEPLOY.md](docs/DEPLOY.md): one VPS, Docker Compose, Caddy with automatic HTTPS.
 
 ## Project docs
 

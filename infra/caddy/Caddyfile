@@ -1,0 +1,54 @@
+# Production reverse proxy and static server (ADR-035). One origin for the app, the API and XMPP over WebSocket,
+# so there is no CORS. A domain name as SITE_ADDRESS gets a Let's Encrypt certificate automatically.
+{
+	# No access log (there is no log directive): a line would put a client IP next to a time (CLAUDE.md privacy).
+	# Error lines (a failed proxy request) carry the request too: drop who sent it and its headers.
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>headers delete
+				request>tls delete
+			}
+		}
+	}
+	# No trusted_proxies: Caddy is the edge, so an X-Forwarded-For sent by a client is never believed.
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+		Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' wss://{host}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+		-Server
+	}
+
+	handle /api/* {
+		# Caddy replaces any X-Forwarded-For from the client with the client's address; geo_service trusts only
+		# this proxy's address (GEO_TRUSTED_PROXIES), so a client cannot pick its own rate-limit bucket.
+		reverse_proxy geo_service:8080
+	}
+
+	handle /ws-xmpp {
+		reverse_proxy mongooseim:5280
+	}
+
+	handle {
+		root * /srv
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@page not path /assets/*
+		header @page Cache-Control no-cache
+		try_files {path} /index.html
+		file_server
+	}
+}

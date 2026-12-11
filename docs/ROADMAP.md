@@ -196,13 +196,13 @@ Carry-forward from 4c (ADR-027):
 - **Demo:** the full product story
 
 ## Phase 6 — Polish & ship
-- [ ] Deploy (single VPS + Docker Compose + Caddy for TLS)
+- [ ] Deploy (single VPS + Docker Compose + Caddy for TLS) — stack ready (`docker-compose.prod.yml`, `docs/DEPLOY.md`, ADR-035); needs a server and a domain
 - [ ] README with architecture diagram, screenshots, demo GIF, live link
-- [ ] CI (GitHub Actions): rebar3 eunit/ct/dialyzer, npm lint/typecheck/test
-- [ ] Production hardening: random Erlang distribution cookie (`CLUSTER_COOKIE`), TLS-only XMPP behind
-      the reverse proxy, real certificates instead of the image's fake ones
+- [ ] CI (GitHub Actions): rebar3 eunit/ct/dialyzer, npm lint/typecheck/test — workflow written (`.github/workflows/ci.yml`, ADR-034); tick after the first green run on GitHub
+- [x] Production hardening: random Erlang distribution cookie, TLS-only XMPP behind
+      the reverse proxy, real certificates instead of the image's fake ones (ADR-035)
 - [ ] Greeter bot for cold start
-- [ ] MongooseIM `auth.max_users_per_domain` backstop before going public (the per-IP session rate limit landed in 4b, ADR-026)
+- [x] MongooseIM `auth.max_users_per_domain` backstop before going public (the per-IP session rate limit landed in 4b, ADR-026; ADR-035)
 - **Demo:** public URL on your resume
 
 ## Stretch

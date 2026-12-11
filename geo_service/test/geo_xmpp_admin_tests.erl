@@ -79,6 +79,9 @@ register_jid_mismatch_test() ->
 register_exists_test() ->
     ?assertEqual({error, exists}, parse_register(200, gql_error(<<"exists">>))).
 
+register_limit_test() ->
+    ?assertEqual({error, full}, parse_register(200, gql_error(<<"limit_per_domain_exceeded">>))).
+
 register_cannot_register_test() ->
     ?assertEqual({error, rejected}, parse_register(200, gql_error(<<"cannot_register">>))).
 

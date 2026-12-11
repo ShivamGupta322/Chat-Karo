@@ -161,6 +161,12 @@ register(Nick, Localpart, Password, #{xmpp_domain := Domain, admin := Admin} = C
             %% A 401 means the request was refused before it ran: no account to remove.
             _ = geo_store:delete_profile(Localpart),
             {error, internal};
+        {error, full} ->
+            %% The account limit (ADR-035) refused it before it ran: no account to remove. The operator
+            %% has to raise MIM_MAX_USERS or remove accounts; sign-up answers 503 until then.
+            _ = geo_store:delete_profile(Localpart),
+            logger:warning(#{event => signup_limit_reached}),
+            {error, unavailable};
         {error, Reason} ->
             Removed = geo_xmpp_admin:remove_user(Admin, Domain, Localpart),
             _ = geo_store:delete_profile(Localpart),

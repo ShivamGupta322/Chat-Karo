@@ -25,6 +25,7 @@
     xmpp_slow_times_out/1,
     xmpp_unauthorized_500/1,
     xmpp_exists_500_no_remove/1,
+    xmpp_full_503_no_remove/1,
     mongo_unavailable_503/1,
     renew_200/1,
     renew_wrong_password_401/1,
@@ -73,6 +74,7 @@ all() ->
         xmpp_slow_times_out,
         xmpp_unauthorized_500,
         xmpp_exists_500_no_remove,
+        xmpp_full_503_no_remove,
         renew_200,
         renew_wrong_password_401,
         renew_unknown_localpart_401,
@@ -410,6 +412,16 @@ xmpp_unauthorized_500(Config) ->
     0 = count_all_profiles(),
     timer:sleep(200),
     1 = length([E || E <- geo_fake_mim:log_events(), is_unauthorized_event(E)]).
+
+xmpp_full_503_no_remove(Config) ->
+    %% The account limit was reached (ADR-035): a 503, nothing to remove, one warning for the operator.
+    geo_fake_mim:set_mode(full),
+    {503, _, B} = post_json(#{<<"nickname">> => nick(Config, "Full")}),
+    #{<<"error">> := <<"service_unavailable">>} = json:decode(B),
+    0 = count_all_profiles(),
+    [register] = [Op || #{op := Op} <- geo_fake_mim:calls()],
+    timer:sleep(200),
+    1 = length([E || E <- geo_fake_mim:log_events(), is_limit_event(E)]).
 
 xmpp_exists_500_no_remove(Config) ->
     geo_fake_mim:set_mode(exists),
@@ -897,6 +909,9 @@ with_trusted_proxies(Trusted, Config, Fun) ->
 
 log(Event, _Config) ->
     geo_fake_mim:log_event(Event).
+
+is_limit_event(#{msg := {report, #{event := signup_limit_reached}}}) -> true;
+is_limit_event(_) -> false.
 
 is_unauthorized_event(#{msg := {report, #{event := xmpp_admin_unauthorized}}}) -> true;
 is_unauthorized_event(_) -> false.

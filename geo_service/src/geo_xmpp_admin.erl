@@ -111,7 +111,7 @@
     basic_b64 := binary(),
     password := binary()
 }.
--type reg_error() :: exists | unavailable | unauthorized | rejected | bad_response.
+-type reg_error() :: exists | full | unavailable | unauthorized | rejected | bad_response.
 -type check_error() :: invalid | unavailable | unauthorized | bad_response.
 -type room_error() :: room_not_found | unavailable | unauthorized | bad_response.
 -type create_error() :: owner_missing | unavailable | unauthorized | bad_response.
@@ -349,6 +349,7 @@ request(#{url := Url, authorization := Authorization}, Query, Variables) ->
     {Url, [{"authorization", binary_to_list(Authorization)}], "application/json", Body}.
 
 %% 200 + the expected jid -> ok; 200 + errors[0].extensions.code "exists" -> exists,
+%% "limit_per_domain_exceeded" (auth.max_users_per_domain, ADR-035) -> full,
 %% "cannot_register" -> rejected; 401 -> unauthorized; 5xx -> unavailable; anything else
 %% (400, jid mismatch, bad JSON) -> bad_response.
 -spec parse_register(Status :: non_neg_integer(), Body :: binary(), ExpectedJid :: binary()) ->
@@ -360,6 +361,7 @@ parse_register(200, Body, Jid) ->
         {ok, Decoded} ->
             case error_code(Decoded) of
                 <<"exists">> -> {error, exists};
+                <<"limit_per_domain_exceeded">> -> {error, full};
                 <<"cannot_register">> -> {error, rejected};
                 _ -> {error, bad_response}
             end;
