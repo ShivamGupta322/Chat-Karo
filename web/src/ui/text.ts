@@ -135,7 +135,6 @@ export const HISTORY_TEXT = {
 } as const;
 
 export const MODERATION_TEXT = {
-  options: (nick: string) => `Report or block ${nick}`,
   dialogTitle: (nick: string) => `Message from ${nick}`,
   reportWhy: "What's wrong with it?",
   reasons: {
@@ -184,12 +183,23 @@ export const REPLY_TEXT = {
 } as const;
 
 export const REACTION_TEXT = {
-  actions: (who: string) => (who === 'You' ? 'React to or reply to your message' : `React to or reply to ${who}'s message`),
-  toolbar: 'Reactions and reply',
+  actions: (who: string) => (who === 'You' ? 'React to your message' : `React to ${who}'s message`),
+  toolbar: 'Reactions',
+  more: 'More reactions',
+  reactors: (emoji: string) => `Who reacted with ${emoji}`,
+  reactedBy: (n: number) => (n === 1 ? '1 person' : `${n} people`),
+  close: 'Close',
   add: (emoji: string) => `React with ${emoji}`,
   remove: (emoji: string) => `Remove your ${emoji}`,
   chip: (emoji: string, count: number, mine: boolean) =>
-    `${emoji} ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours. Remove yours' : '. Add yours'}`,
+    `${emoji} ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours' : ''}. Show who reacted`,
+} as const;
+
+export const MESSAGE_MENU_TEXT = {
+  options: (who: string) => (who === 'You' ? 'More options for your message' : `More options for ${who}'s message`),
+  label: 'Message options',
+  report: 'Report',
+  block: (nick: string) => `Block ${nick}`,
 } as const;
 
 /** "Is typing" line above the composer (ADR-036). Names only; never more than two. */

@@ -1,10 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactionMap, TimelineItem } from '../state/room';
-import { HISTORY_TEXT, MODERATION_TEXT, REACTION_TEXT } from '../ui/text';
+import { HISTORY_TEXT, MESSAGE_MENU_TEXT, REACTION_TEXT } from '../ui/text';
 import type { ChatMessage, ReactionEmoji } from '../xmpp';
 import {
+  MessageMenu,
   ReactionChips,
-  ReactionToolbar,
+  ReactionPicker,
+  ReactorsPanel,
   ReplyQuote,
   countReactions,
   myReactions,
@@ -19,8 +21,9 @@ export interface MessageListProps {
   busy?: boolean;
   /** null/undefined = "Load earlier" not offered */
   earlier?: { status: 'idle' | 'loading' | 'failed'; onLoad: () => void } | null;
-  /** Offers report and block on other people's messages. */
-  onOptions?: (message: ChatMessage) => void;
+  /** Menu items for other people's messages: Report opens the report dialog, Block blocks at once. */
+  onReport?: (message: ChatMessage) => void;
+  onBlock?: (nick: string) => void;
   /** Reactions and replies (ADR-037). Without onReact no reaction controls are shown. */
   reactions?: ReactionMap;
   selfNick?: string | null;
@@ -35,9 +38,15 @@ interface RowExtras {
   isBlocked: (nick: string) => boolean;
   onReact?: (message: ChatMessage, emoji: ReactionEmoji) => void;
   onReply?: (message: ChatMessage) => void;
+  onReport?: (message: ChatMessage) => void;
+  onBlock?: (nick: string) => void;
   byId: ReadonlyMap<string, ChatMessage>;
   onShow: (id: string) => void;
 }
+
+type Panel = null | { kind: 'react' } | { kind: 'menu' } | { kind: 'who'; emoji: ReactionEmoji };
+const samePanel = (a: Panel, b: Panel): boolean =>
+  a?.kind === b?.kind && (a?.kind !== 'who' || (b?.kind === 'who' && a.emoji === b.emoji));
 
 const NO_REACTIONS: ReactionMap = new Map();
 const NEVER_BLOCKED = (): boolean => false;
@@ -57,28 +66,41 @@ function time(ms: number): string {
 
 function MessageRow({
   row,
-  onOptions,
   extras,
 }: {
   row: Extract<TimelineRow, { kind: 'message' }>;
-  onOptions?: (message: ChatMessage) => void;
   extras: RowExtras;
 }): React.JSX.Element {
   const m = row.message;
   const own = m.isOwn;
   const who = own ? 'You' : (m.nick ?? '');
   const hhmm = time(m.sentAt);
-  const [open, setOpen] = useState(false);
-  const actionsRef = useRef<HTMLButtonElement>(null);
-  const { onReact, onReply } = extras;
+  const [panel, setPanel] = useState<Panel>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const { onReact, onReply, onReport, onBlock } = extras;
   const counts = countReactions(extras.reactions.get(m.id), extras.selfNick, extras.isBlocked);
   const toggle = (emoji: ReactionEmoji): void => {
     onReact?.(m, emoji);
   };
-  const close = (): void => {
-    setOpen(false);
-    actionsRef.current?.focus();
+  const open = (next: Exclude<Panel, null>, el: HTMLElement): void => {
+    opener.current = el;
+    setPanel((cur) => (samePanel(cur, next) ? null : next));
   };
+  const close = (): void => {
+    setPanel(null);
+    if (opener.current?.isConnected === true) opener.current.focus();
+  };
+  const nick = m.nick;
+  const other = !own && nick !== null;
+  const menu = {
+    reply: onReply === undefined ? undefined : () => onReply(m),
+    report: other && onReport !== undefined ? () => onReport(m) : undefined,
+    block: other && onBlock !== undefined ? () => onBlock(nick) : undefined,
+  };
+  const hasMenu = nick !== null && (menu.reply ?? menu.report ?? menu.block) !== undefined;
+  const whoItem = panel?.kind === 'who' ? counts.find((c) => c.emoji === panel.emoji) : undefined;
+  const iconButton =
+    'size-9 shrink-0 cursor-pointer rounded-full text-ink-muted transition-colors duration-150 hover:bg-surface-sunken aria-expanded:bg-surface-sunken sm:size-7';
   return (
     <li
       data-row-key={row.key}
@@ -89,70 +111,107 @@ function MessageRow({
       className={`flex animate-message-in ${own ? 'justify-end' : 'justify-start'} ${row.continuation ? '' : 'mt-2 first:mt-0'}`}
     >
       <div className={`flex min-w-0 max-w-[85%] flex-col sm:max-w-[75%] ${own ? 'items-end' : 'items-start'}`}>
-      <div
-        className={`max-w-full rounded-2xl px-3 py-2 leading-snug ${
-          own ? 'bg-accent text-on-accent shadow-sm' : 'bg-surface-sunken text-ink'
-        } ${bubbleCorners(own, row.continuation)}`}
-      >
-        {row.continuation ? (
-          <span className="sr-only">
-            {who}, {hhmm}:{' '}
-          </span>
-        ) : (
-          <p
-            className={`m-0 flex items-baseline gap-2 text-xs ${
-              own ? 'text-on-accent-muted' : 'text-bubble-meta'
-            }`}
-          >
-            <span className="font-semibold">{who}</span>
-            <time className="tabular-nums" dateTime={new Date(m.sentAt).toISOString()}>{hhmm}</time>
-          </p>
-        )}
-        {m.replyTo !== undefined && (
-          <ReplyQuote original={extras.byId.get(m.replyTo)} own={own} onShow={extras.onShow} />
-        )}
-        <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
-      </div>
-      {onReact !== undefined && <ReactionChips counts={counts} own={own} onToggle={toggle} />}
-      {open && onReact !== undefined && (
-        <ReactionToolbar
-          own={own}
-          mine={myReactions(extras.reactions, m.id, extras.selfNick)}
-          onToggle={toggle}
-          onReply={onReply === undefined ? undefined : () => onReply(m)}
-          onClose={close}
-        />
-      )}
-      </div>
-      {onReact !== undefined && m.nick !== null && (
-        <button
-          ref={actionsRef}
-          type="button"
-          aria-label={REACTION_TEXT.actions(who)}
-          aria-expanded={open}
-          onClick={() => {
-            setOpen((v) => !v);
-          }}
-          className={`size-9 shrink-0 cursor-pointer self-center rounded-full text-ink-muted transition-colors duration-150 hover:bg-surface-sunken sm:size-7 ${own ? 'order-first mr-1' : 'ml-1'}`}
+        <div
+          className={`max-w-full rounded-2xl px-3 py-2 leading-snug ${
+            own ? 'bg-accent text-on-accent shadow-sm' : 'bg-surface-sunken text-ink'
+          } ${bubbleCorners(own, row.continuation)}`}
         >
-          <svg viewBox="0 0 24 24" className="mx-auto size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M8.5 14.5a4 4 0 0 0 7 0" />
-            <path d="M9 9.5h.01M15 9.5h.01" />
-          </svg>
-        </button>
-      )}
-      {onOptions !== undefined && !own && m.nick !== null && (
-        <button
-          type="button"
-          aria-label={MODERATION_TEXT.options(m.nick)}
-          onClick={() => {
-            onOptions(m);
+          {row.continuation ? (
+            <span className="sr-only">
+              {who}, {hhmm}:{' '}
+            </span>
+          ) : (
+            <p
+              className={`m-0 flex items-baseline gap-2 text-xs ${
+                own ? 'text-on-accent-muted' : 'text-bubble-meta'
+              }`}
+            >
+              <span className="font-semibold">{who}</span>
+              <time className="tabular-nums" dateTime={new Date(m.sentAt).toISOString()}>{hhmm}</time>
+            </p>
+          )}
+          {m.replyTo !== undefined && (
+            <ReplyQuote original={extras.byId.get(m.replyTo)} own={own} onShow={extras.onShow} />
+          )}
+          <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
+        </div>
+        <div
+          onClick={(e) => {
+            const chip = (e.target as HTMLElement).closest<HTMLElement>('button[data-emoji]');
+            if (chip) opener.current = chip;
           }}
-          className="ml-1 size-9 shrink-0 cursor-pointer self-center rounded-full text-ink-muted transition-colors duration-150 hover:bg-surface-sunken sm:size-7"
         >
-          <span aria-hidden="true">⋯</span>
-        </button>
+          <ReactionChips
+            counts={counts}
+            own={own}
+            openEmoji={whoItem?.emoji ?? null}
+            onOpen={(emoji) => {
+              setPanel((cur) => (cur?.kind === 'who' && cur.emoji === emoji ? null : { kind: 'who', emoji }));
+            }}
+          />
+        </div>
+        {whoItem !== undefined && (
+          <ReactorsPanel
+            item={whoItem}
+            own={own}
+            canReact={onReact !== undefined}
+            selfNick={extras.selfNick}
+            onToggle={toggle}
+            onClose={close}
+          />
+        )}
+        {panel?.kind === 'react' && onReact !== undefined && (
+          <ReactionPicker
+            own={own}
+            mine={myReactions(extras.reactions, m.id, extras.selfNick)}
+            onToggle={toggle}
+            onClose={close}
+          />
+        )}
+        {panel?.kind === 'menu' && nick !== null && (
+          <MessageMenu
+            own={own}
+            nick={nick}
+            onReply={menu.reply}
+            onReport={menu.report}
+            onBlock={menu.block}
+            onClose={close}
+          />
+        )}
+      </div>
+      {nick !== null && (onReact !== undefined || hasMenu) && (
+        <div className={`flex shrink-0 items-center self-start pt-1 ${own ? 'order-first mr-1' : 'ml-1'}`}>
+          {onReact !== undefined && (
+            <button
+              type="button"
+              aria-label={REACTION_TEXT.actions(who)}
+              aria-expanded={panel?.kind === 'react'}
+              onClick={(e) => {
+                open({ kind: 'react' }, e.currentTarget);
+              }}
+              className={iconButton}
+            >
+              <svg viewBox="0 0 24 24" className="mx-auto size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M8.5 14.5a4 4 0 0 0 7 0" />
+                <path d="M9 9.5h.01M15 9.5h.01" />
+              </svg>
+            </button>
+          )}
+          {hasMenu && (
+            <button
+              type="button"
+              aria-label={MESSAGE_MENU_TEXT.options(who)}
+              aria-expanded={panel?.kind === 'menu'}
+              onClick={(e) => {
+                open({ kind: 'menu' }, e.currentTarget);
+              }}
+              className={iconButton}
+            >
+              <span aria-hidden="true">⋯</span>
+            </button>
+          )}
+        </div>
       )}
     </li>
   );
@@ -179,7 +238,8 @@ export function MessageList({
   emptyText,
   busy,
   earlier,
-  onOptions,
+  onReport,
+  onBlock,
   reactions = NO_REACTIONS,
   selfNick = null,
   isBlocked = NEVER_BLOCKED,
@@ -207,6 +267,8 @@ export function MessageList({
     isBlocked,
     onReact,
     onReply,
+    onReport,
+    onBlock,
     byId,
     onShow: (id) => {
       const list = listRef.current;
@@ -345,7 +407,7 @@ export function MessageList({
               </li>
             );
           }
-          return <MessageRow key={row.key} row={row} onOptions={onOptions} extras={extras} />;
+          return <MessageRow key={row.key} row={row} extras={extras} />;
         })}
       </ol>
     </div>

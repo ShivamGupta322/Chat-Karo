@@ -226,11 +226,11 @@ describe('typing marker (ADR-036)', () => {
 
 describe('replies and reactions (ADR-037)', () => {
   const p = (xml: string): Element => new DOMParser().parseFromString(xml, 'application/xml').documentElement;
-  it('reads a reaction from an occupant: offered emoji only, once each; not from a message with a body', () => {
+  it('reads a reaction from an occupant: single emoji only, once each, quick ones first; not from a message with a body', () => {
     const r = parseReactions(
-      p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0" id="S1"><reaction>😂</reaction><reaction>👍</reaction><reaction>👍</reaction><reaction>💩</reaction></reactions></message>'),
+      p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0" id="S1"><reaction>💩</reaction><reaction>😂</reaction><reaction>👍</reaction><reaction>👍</reaction><reaction>hello</reaction><reaction>👍🏽</reaction><reaction>🇮🇳</reaction><reaction>👨‍👩‍👧</reaction><reaction>😂😂</reaction></reactions></message>'),
     );
-    expect(r).toMatchObject({ roomJid: 'r@muc.x', nick: 'bob', targetId: 'S1', emojis: ['👍', '😂'] });
+    expect(r).toMatchObject({ roomJid: 'r@muc.x', nick: 'bob', targetId: 'S1', emojis: ['👍', '😂', '💩', '👍🏽', '🇮🇳', '👨‍👩‍👧'] });
     expect(parseReactions(p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><body>hi</body><reactions xmlns="urn:xmpp:reactions:0" id="S1"/></message>'))).toBeNull();
     expect(parseReactions(p('<message xmlns="jabber:client" from="r@muc.x" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0" id="S1"/></message>'))).toBeNull();
     expect(parseReactions(p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0"/></message>'))).toBeNull();

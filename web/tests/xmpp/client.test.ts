@@ -2252,7 +2252,7 @@ describe("history (MAM)", () => {
         id: "A3",
         stamp: STAMP,
         from: ROOM,
-        inner: `<message from='${ROOM}/carol' type='groupchat'><reactions xmlns='urn:xmpp:reactions:0' id='A1'><reaction>👍</reaction><reaction>💩</reaction></reactions></message>`,
+        inner: `<message from='${ROOM}/carol' type='groupchat'><reactions xmlns='urn:xmpp:reactions:0' id='A1'><reaction>👍</reaction><reaction>nope</reaction></reactions></message>`,
       }),
     );
     await finish(ctx, 0);

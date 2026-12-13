@@ -21,51 +21,94 @@ const reactions = (entries: [string, string, ReactionEmoji[]][]): ReactionMap =>
 };
 
 describe('countReactions (ADR-037)', () => {
-  it('counts per emoji in palette order, marks mine, skips blocked people and removals', () => {
+  it('quick emoji first, then others by first use; who reacted; skips blocked people and removals', () => {
     const map = reactions([
-      ['S1', 'bob', ['😂', '👍']],
+      ['S1', 'bob', ['🔥', '😂', '👍']],
       ['S1', 'me', ['👍']],
       ['S1', 'troll', ['👍', '❤️']],
       ['S1', 'carol', []],
+      ['S1', 'dan', ['🎉', '🔥']],
     ]);
     expect(countReactions(map.get('S1'), 'me', (n) => n === 'troll')).toEqual([
-      { emoji: '👍', count: 2, mine: true },
-      { emoji: '😂', count: 1, mine: false },
+      { emoji: '👍', count: 2, mine: true, nicks: ['bob', 'me'] },
+      { emoji: '😂', count: 1, mine: false, nicks: ['bob'] },
+      { emoji: '🔥', count: 2, mine: false, nicks: ['bob', 'dan'] },
+      { emoji: '🎉', count: 1, mine: false, nicks: ['dan'] },
     ]);
   });
 });
 
 describe('MessageList reactions and replies', () => {
-  const items = [msg('S1', 'bob', 'Anyone at the library?'), msg('S2', 'carol', 'yes, 2nd floor', { replyTo: 'S1' }), msg('S3', 'carol', 'hm', { replyTo: 'GONE' })];
+  const items = [
+    msg('S1', 'bob', 'Anyone at the library?'),
+    msg('S2', 'carol', 'yes, 2nd floor', { replyTo: 'S1' }),
+    msg('S3', 'carol', 'hm', { replyTo: 'GONE' }),
+    msg('S4', 'me', 'on my way'),
+  ];
 
-  it('shows chips with counts and toggles through them', () => {
+  it('a chip shows who reacted, ours as "You", with a button to remove ours', () => {
     const onReact = vi.fn();
     render(
-      <MessageList items={items} emptyText="" reactions={reactions([['S1', 'me', ['👍']]])} selfNick="me" onReact={onReact} />,
+      <MessageList
+        items={items}
+        emptyText=""
+        reactions={reactions([['S1', 'carol', ['👍']], ['S1', 'me', ['👍']]])}
+        selfNick="me"
+        onReact={onReact}
+      />,
     );
-    const chip = screen.getByRole('button', { name: /👍 1 reaction, including yours/ });
-    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    const chip = screen.getByRole('button', { name: /👍 2 reactions, including yours. Show who reacted/ });
     fireEvent.click(chip);
+    const panel = screen.getByRole('group', { name: 'Who reacted with 👍' });
+    expect(within(panel).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['You', 'carol']);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Remove your 👍' }));
     expect(onReact).toHaveBeenCalledWith(expect.objectContaining({ id: 'S1' }), '👍');
+    expect(screen.queryByRole('group', { name: /Who reacted/ })).toBeNull();
+    expect(chip).toHaveFocus();
   });
 
-  it('opens the toolbar from the react button: emoji, Reply, and Escape back to the button', () => {
+  it('the react button: quick emoji, "+" for more, no Reply; Escape returns focus', () => {
     const onReact = vi.fn();
-    const onReply = vi.fn();
-    render(<MessageList items={items} emptyText="" selfNick="me" onReact={onReact} onReply={onReply} />);
-    const open = screen.getByRole('button', { name: "React to or reply to bob's message" });
+    render(<MessageList items={items} emptyText="" selfNick="me" onReact={onReact} onReply={vi.fn()} />);
+    const open = screen.getByRole('button', { name: "React to bob's message" });
     fireEvent.click(open);
-    const bar = screen.getByRole('group', { name: 'Reactions and reply' });
+    let bar = screen.getByRole('group', { name: 'Reactions' });
+    expect(within(bar).queryByRole('button', { name: 'Reply' })).toBeNull();
     fireEvent.click(within(bar).getByRole('button', { name: 'React with 😂' }));
-    expect(onReact).toHaveBeenCalledWith(expect.objectContaining({ id: 'S1' }), '😂');
-    expect(screen.queryByRole('group', { name: 'Reactions and reply' })).toBeNull();
+    expect(onReact).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'S1' }), '😂');
+    expect(screen.queryByRole('group', { name: 'Reactions' })).toBeNull();
     fireEvent.click(open);
-    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: 'Reply' }));
-    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: 'S1' }));
+    bar = screen.getByRole('group', { name: 'Reactions' });
+    fireEvent.click(within(bar).getByRole('button', { name: 'More reactions' }));
+    fireEvent.click(within(bar).getByRole('button', { name: 'React with 🔥' }));
+    expect(onReact).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'S1' }), '🔥');
     fireEvent.click(open);
-    fireEvent.keyDown(screen.getByRole('group'), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByRole('group', { name: 'Reactions' }), { key: 'Escape' });
     expect(screen.queryByRole('group')).toBeNull();
     expect(open).toHaveFocus();
+  });
+
+  it('the ⋯ menu: Reply, Report and Block for others; Reply only for our own', () => {
+    const onReply = vi.fn();
+    const onReport = vi.fn();
+    const onBlock = vi.fn();
+    render(
+      <MessageList items={items} emptyText="" selfNick="me" onReply={onReply} onReport={onReport} onBlock={onBlock} />,
+    );
+    const more = screen.getByRole('button', { name: "More options for bob's message" });
+    const pick = (name: string): void => {
+      fireEvent.click(more);
+      fireEvent.click(within(screen.getByRole('group', { name: 'Message options' })).getByRole('button', { name }));
+    };
+    pick('Reply');
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: 'S1' }));
+    pick('Report');
+    expect(onReport).toHaveBeenCalledWith(expect.objectContaining({ id: 'S1' }));
+    pick('Block bob');
+    expect(onBlock).toHaveBeenCalledWith('bob');
+    fireEvent.click(screen.getByRole('button', { name: 'More options for your message' }));
+    const own = screen.getByRole('group', { name: 'Message options' });
+    expect(within(own).getAllByRole('button').map((b) => b.textContent)).toEqual(['Reply']);
   });
 
   it('quotes the original in a reply, or says it is not available', () => {
@@ -74,9 +117,10 @@ describe('MessageList reactions and replies', () => {
     expect(screen.getByText("The original message isn't available.")).toBeInTheDocument();
   });
 
-  it('shows no reaction controls without onReact', () => {
+  it('shows no reaction or menu buttons without handlers', () => {
     render(<MessageList items={items} emptyText="" />);
-    expect(screen.queryByRole('button', { name: /React to or reply/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^React to/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^More options/ })).toBeNull();
   });
 });
 

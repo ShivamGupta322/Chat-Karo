@@ -901,8 +901,12 @@ describe('chat flow', () => {
           screen.getByRole('button', { name }).click();
         });
       };
-      expect(screen.getAllByRole('button', { name: /^Report or block/ })).toHaveLength(1);
-      press('Report or block bob');
+      // Own messages offer Reply only; Report and Block are for other people's.
+      press('More options for your message');
+      expect(screen.queryByRole('button', { name: 'Report' })).toBeNull();
+      press('More options for your message');
+      press("More options for bob's message");
+      press('Report');
       act(() => {
         screen.getByLabelText('Spam').click();
       });

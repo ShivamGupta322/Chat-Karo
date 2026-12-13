@@ -265,7 +265,12 @@ export function Chat({
             )}
             <MessageList
               items={current && !muted ? visible : []}
-              onOptions={setTarget}
+              onReport={setTarget}
+              onBlock={(nick) => {
+                blocks.block(nick);
+                // Their messages, and the menu's row with them, are gone: keep focus in the chat.
+                statusRef.current?.focus({ preventScroll: true });
+              }}
               reactions={current ? room.reactions : undefined}
               selfNick={room.nick}
               isBlocked={(nick) => isBlocked(blocked, nick)}

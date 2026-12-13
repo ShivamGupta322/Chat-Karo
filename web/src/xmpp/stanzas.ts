@@ -84,10 +84,17 @@ export function buildReactions(
   ]);
 }
 
-/** Keeps only offered emoji, once each, in palette order. */
+// One emoji: a pictograph (with variation selector, skin tone or ZWJ sequence), a flag, or a keycap.
+const EMOJI =
+  /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3)(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic}\uFE0F?)*$/u;
+const MAX_REACTIONS = 12;
+
+/** Keeps single emoji only, once each: the quick ones first in palette order, then the rest as sent. */
 export function cleanReactions(raw: readonly string[]): ReactionEmoji[] {
-  const set = new Set(raw.map((r) => r.trim()));
-  return REACTION_EMOJIS.filter((e) => set.has(e));
+  const valid = new Set(raw.map((r) => r.trim()).filter((r) => r.length <= 32 && EMOJI.test(r)));
+  const quick: string[] = REACTION_EMOJIS.filter((e) => valid.has(e));
+  const rest = [...valid].filter((e) => !quick.includes(e));
+  return [...quick, ...rest].slice(0, MAX_REACTIONS);
 }
 
 export interface ParsedReactions {

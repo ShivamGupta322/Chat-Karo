@@ -36,9 +36,17 @@ export interface ChatMessage {
   replyTo?: string;
 }
 
-/** The only reactions offered and accepted (ADR-037); anything else in a reaction is ignored. */
+/** The quick reactions, shown first (ADR-037). Any single emoji is accepted (see cleanReactions). */
 export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
-export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+/** Offered behind "+" in the reaction picker. */
+export const MORE_REACTIONS = [
+  '😀', '😁', '🤣', '😊', '😍', '🥰', '😘', '😎', '🤩', '🥳', '😇', '🙂',
+  '😉', '🤔', '🤨', '😐', '🙄', '😏', '😴', '🤯', '😱', '😭', '😡', '🥺',
+  '🤗', '🤝', '👏', '🙌', '👋', '👌', '✌️', '🤞', '💪', '👀', '🔥', '✨',
+  '💯', '🎉', '💔', '💙', '💚', '💛', '☕', '🍕', '⚽', '📍', '✅', '❌',
+] as const;
+/** One emoji (a single grapheme), checked by cleanReactions. */
+export type ReactionEmoji = string;
 
 /** One person's full set of reactions to one message (XEP-0444: each update replaces the last). */
 export interface Reaction {
