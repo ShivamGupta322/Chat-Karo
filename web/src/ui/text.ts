@@ -174,6 +174,24 @@ export const STATUS_TEXT = {
   current: (status: string) => `Everyone here sees: ${status}`,
 } as const;
 
+export const REPLY_TEXT = {
+  replyingTo: (nick: string) => `Replying to ${nick}`,
+  cancel: 'Cancel reply',
+  reply: 'Reply',
+  quoteFrom: (nick: string) => `Reply to ${nick}`,
+  showOriginal: (nick: string) => `Show ${nick}'s message`,
+  missing: "The original message isn't available.",
+} as const;
+
+export const REACTION_TEXT = {
+  actions: (who: string) => (who === 'You' ? 'React to or reply to your message' : `React to or reply to ${who}'s message`),
+  toolbar: 'Reactions and reply',
+  add: (emoji: string) => `React with ${emoji}`,
+  remove: (emoji: string) => `Remove your ${emoji}`,
+  chip: (emoji: string, count: number, mine: boolean) =>
+    `${emoji} ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours. Remove yours' : '. Add yours'}`,
+} as const;
+
 /** "Is typing" line above the composer (ADR-036). Names only; never more than two. */
 export function describeTyping(nicks: readonly string[]): string | null {
   if (nicks.length === 0) return null;

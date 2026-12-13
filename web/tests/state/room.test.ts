@@ -9,7 +9,7 @@ import {
   type TimelineItem,
 } from '../../src/state/room';
 import { HISTORY_TEXT } from '../../src/ui/text';
-import type { ChatMessage, XmppEvent } from '../../src/xmpp/types';
+import type { ChatMessage, Reaction, XmppEvent } from '../../src/xmpp/types';
 
 const A = 'lobby@muc.chaterl.localhost';
 const B = 'other@muc.chaterl.localhost';
@@ -799,5 +799,28 @@ describe('typing (ADR-036)', () => {
     expect(run([...base, joining(B)]).typing).toEqual([]);
     expect(run([joining(A), typing('bob', true, B)]).typing).toEqual([]);
     expect(run(base).timeline).toEqual([]);
+  });
+});
+
+describe('reactions (ADR-037)', () => {
+  const r = (nick: string, emojis: Reaction['emojis'], at: number, targetId = 'S1'): Reaction => ({ targetId, nick, emojis, at });
+  const ev = (...reactions: Reaction[]): XmppEvent => ({ type: 'reactions', roomJid: A, reactions });
+
+  it('keeps each person\'s newest set, whatever order updates arrive in', () => {
+    const s = run([joining(A), ev(r('bob', ['👍'], 10)), ev(r('bob', ['😂'], 5)), ev(r('carol', ['👍', '❤️'], 7))]);
+    expect(s.reactions.get('S1')?.get('bob')?.emojis).toEqual(['👍']);
+    expect(s.reactions.get('S1')?.get('carol')?.emojis).toEqual(['👍', '❤️']);
+  });
+
+  it('a removal is kept, so an older update arriving later cannot bring it back', () => {
+    const s = run([joining(A), ev(r('bob', [], 20)), ev(r('bob', ['👍'], 10))]);
+    expect(s.reactions.get('S1')?.get('bob')?.emojis).toEqual([]);
+  });
+
+  it('is unchanged by a stale update, ignores other rooms, and goes with the room', () => {
+    const s = run([joining(A), ev(r('bob', ['👍'], 10))]);
+    expect(reduceRoom(s, ev(r('bob', ['😂'], 9)))).toBe(s);
+    expect(reduceRoom(s, { type: 'reactions', roomJid: B, reactions: [r('x', ['👍'], 99)] })).toBe(s);
+    expect(run([joining(A), ev(r('bob', ['👍'], 10)), joining(B)]).reactions.size).toBe(0);
   });
 });

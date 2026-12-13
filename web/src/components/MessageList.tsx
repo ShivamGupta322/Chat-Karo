@@ -1,7 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef } from 'react';
-import type { TimelineItem } from '../state/room';
-import { HISTORY_TEXT, MODERATION_TEXT } from '../ui/text';
-import type { ChatMessage } from '../xmpp';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactionMap, TimelineItem } from '../state/room';
+import { HISTORY_TEXT, MODERATION_TEXT, REACTION_TEXT } from '../ui/text';
+import type { ChatMessage, ReactionEmoji } from '../xmpp';
+import {
+  ReactionChips,
+  ReactionToolbar,
+  ReplyQuote,
+  countReactions,
+  myReactions,
+} from './MessageExtras';
 import { nextScrollTop, type ScrollSnapshot } from './scrollAnchor';
 import { toTimelineRows, type TimelineRow } from './timelineRows';
 
@@ -14,7 +21,26 @@ export interface MessageListProps {
   earlier?: { status: 'idle' | 'loading' | 'failed'; onLoad: () => void } | null;
   /** Offers report and block on other people's messages. */
   onOptions?: (message: ChatMessage) => void;
+  /** Reactions and replies (ADR-037). Without onReact no reaction controls are shown. */
+  reactions?: ReactionMap;
+  selfNick?: string | null;
+  isBlocked?: (nick: string) => boolean;
+  onReact?: (message: ChatMessage, emoji: ReactionEmoji) => void;
+  onReply?: (message: ChatMessage) => void;
 }
+
+interface RowExtras {
+  reactions: ReactionMap;
+  selfNick: string | null;
+  isBlocked: (nick: string) => boolean;
+  onReact?: (message: ChatMessage, emoji: ReactionEmoji) => void;
+  onReply?: (message: ChatMessage) => void;
+  byId: ReadonlyMap<string, ChatMessage>;
+  onShow: (id: string) => void;
+}
+
+const NO_REACTIONS: ReactionMap = new Map();
+const NEVER_BLOCKED = (): boolean => false;
 
 const NEAR_BOTTOM_PX = 80;
 
@@ -32,14 +58,27 @@ function time(ms: number): string {
 function MessageRow({
   row,
   onOptions,
+  extras,
 }: {
   row: Extract<TimelineRow, { kind: 'message' }>;
   onOptions?: (message: ChatMessage) => void;
+  extras: RowExtras;
 }): React.JSX.Element {
   const m = row.message;
   const own = m.isOwn;
   const who = own ? 'You' : (m.nick ?? '');
   const hhmm = time(m.sentAt);
+  const [open, setOpen] = useState(false);
+  const actionsRef = useRef<HTMLButtonElement>(null);
+  const { onReact, onReply } = extras;
+  const counts = countReactions(extras.reactions.get(m.id), extras.selfNick, extras.isBlocked);
+  const toggle = (emoji: ReactionEmoji): void => {
+    onReact?.(m, emoji);
+  };
+  const close = (): void => {
+    setOpen(false);
+    actionsRef.current?.focus();
+  };
   return (
     <li
       data-row-key={row.key}
@@ -49,8 +88,9 @@ function MessageRow({
       title={new Date(m.sentAt).toLocaleString()}
       className={`flex animate-message-in ${own ? 'justify-end' : 'justify-start'} ${row.continuation ? '' : 'mt-2 first:mt-0'}`}
     >
+      <div className={`flex min-w-0 max-w-[85%] flex-col sm:max-w-[75%] ${own ? 'items-end' : 'items-start'}`}>
       <div
-        className={`max-w-[85%] rounded-2xl px-3 py-2 leading-snug sm:max-w-[75%] ${
+        className={`max-w-full rounded-2xl px-3 py-2 leading-snug ${
           own ? 'bg-accent text-on-accent shadow-sm' : 'bg-surface-sunken text-ink'
         } ${bubbleCorners(own, row.continuation)}`}
       >
@@ -68,8 +108,40 @@ function MessageRow({
             <time className="tabular-nums" dateTime={new Date(m.sentAt).toISOString()}>{hhmm}</time>
           </p>
         )}
+        {m.replyTo !== undefined && (
+          <ReplyQuote original={extras.byId.get(m.replyTo)} own={own} onShow={extras.onShow} />
+        )}
         <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
       </div>
+      {onReact !== undefined && <ReactionChips counts={counts} own={own} onToggle={toggle} />}
+      {open && onReact !== undefined && (
+        <ReactionToolbar
+          own={own}
+          mine={myReactions(extras.reactions, m.id, extras.selfNick)}
+          onToggle={toggle}
+          onReply={onReply === undefined ? undefined : () => onReply(m)}
+          onClose={close}
+        />
+      )}
+      </div>
+      {onReact !== undefined && m.nick !== null && (
+        <button
+          ref={actionsRef}
+          type="button"
+          aria-label={REACTION_TEXT.actions(who)}
+          aria-expanded={open}
+          onClick={() => {
+            setOpen((v) => !v);
+          }}
+          className={`size-9 shrink-0 cursor-pointer self-center rounded-full text-ink-muted transition-colors duration-150 hover:bg-surface-sunken sm:size-7 ${own ? 'order-first mr-1' : 'ml-1'}`}
+        >
+          <svg viewBox="0 0 24 24" className="mx-auto size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M8.5 14.5a4 4 0 0 0 7 0" />
+            <path d="M9 9.5h.01M15 9.5h.01" />
+          </svg>
+        </button>
+      )}
       {onOptions !== undefined && !own && m.nick !== null && (
         <button
           type="button"
@@ -108,6 +180,11 @@ export function MessageList({
   busy,
   earlier,
   onOptions,
+  reactions = NO_REACTIONS,
+  selfNick = null,
+  isBlocked = NEVER_BLOCKED,
+  onReact,
+  onReply,
 }: MessageListProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
@@ -118,6 +195,31 @@ export function MessageList({
   const hadBlock = useRef(false);
   const statusId = useId();
   const rows = toTimelineRows(items);
+  // Only what this list shows: a reply to a hidden (blocked) message finds nothing and says so.
+  const byId = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    for (const item of items) if (item.kind === 'message') map.set(item.message.id, item.message);
+    return map;
+  }, [items]);
+  const extras: RowExtras = {
+    reactions,
+    selfNick,
+    isBlocked,
+    onReact,
+    onReply,
+    byId,
+    onShow: (id) => {
+      const list = listRef.current;
+      if (!list) return;
+      const li = Array.from(list.children).find(
+        (c): c is HTMLElement => c instanceof HTMLElement && c.getAttribute('data-row-key') === `m-${id}`,
+      );
+      if (!li) return;
+      li.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      li.classList.add('animate-area-flash');
+      setTimeout(() => li.classList.remove('animate-area-flash'), 1200);
+    },
+  };
   const status = earlier?.status;
   const hasBlock = earlier !== null && earlier !== undefined;
 
@@ -243,7 +345,7 @@ export function MessageList({
               </li>
             );
           }
-          return <MessageRow key={row.key} row={row} onOptions={onOptions} />;
+          return <MessageRow key={row.key} row={row} onOptions={onOptions} extras={extras} />;
         })}
       </ol>
     </div>

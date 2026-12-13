@@ -1,4 +1,5 @@
 import { normalizeStatus } from './jid';
+import { REACTION_EMOJIS, type ReactionEmoji } from './types';
 import { xmlEl } from './xml';
 
 export const NS_MUC = 'http://jabber.org/protocol/muc';
@@ -12,6 +13,9 @@ export const NS_DATA = 'jabber:x:data';
  * (min_message_interval) counts bodiless chat-state messages, so they delayed or refused real ones.
  */
 export const NS_TYPING = 'urn:chaterl:typing';
+export const NS_REACTIONS = 'urn:xmpp:reactions:0';
+export const NS_REPLY = 'urn:xmpp:reply:0';
+export const NS_HINTS = 'urn:xmpp:hints';
 
 export function buildPresence(): Element {
   return xmlEl('presence');
@@ -49,8 +53,71 @@ export function buildLeavePresence(roomJid: string, nick: string): Element {
   return xmlEl('presence', { to: `${roomJid}/${nick}`, type: 'unavailable' });
 }
 
-export function buildGroupchat(roomJid: string, body: string, id: string): Element {
-  return xmlEl('message', { to: roomJid, type: 'groupchat', id }, [xmlEl('body', {}, [body])]);
+export function buildGroupchat(
+  roomJid: string,
+  body: string,
+  id: string,
+  replyTo?: { id: string; nick: string },
+): Element {
+  return xmlEl('message', { to: roomJid, type: 'groupchat', id }, [
+    xmlEl('body', {}, [body]),
+    ...(replyTo === undefined
+      ? []
+      : [xmlEl('reply', { xmlns: NS_REPLY, to: `${roomJid}/${replyTo.nick}`, id: replyTo.id })]),
+  ]);
+}
+
+/** XEP-0444. The <store/> hint makes MongooseIM archive it, so reactions survive a reload (ADR-037). */
+export function buildReactions(
+  roomJid: string,
+  targetId: string,
+  emojis: readonly ReactionEmoji[],
+  id: string,
+): Element {
+  return xmlEl('message', { to: roomJid, type: 'groupchat', id }, [
+    xmlEl(
+      'reactions',
+      { xmlns: NS_REACTIONS, id: targetId },
+      emojis.map((e) => xmlEl('reaction', {}, [e])),
+    ),
+    xmlEl('store', { xmlns: NS_HINTS }),
+  ]);
+}
+
+/** Keeps only offered emoji, once each, in palette order. */
+export function cleanReactions(raw: readonly string[]): ReactionEmoji[] {
+  const set = new Set(raw.map((r) => r.trim()));
+  return REACTION_EMOJIS.filter((e) => set.has(e));
+}
+
+export interface ParsedReactions {
+  roomJid: string;
+  nick: string;
+  targetId: string;
+  emojis: ReactionEmoji[];
+  delayedAt: number | null;
+}
+
+/** A groupchat <reactions/> from an occupant; null for anything else (including a message with a body). */
+export function parseReactions(el: Element): ParsedReactions | null {
+  if (el.localName !== 'message' || el.getAttribute('type') !== 'groupchat') return null;
+  if ((kids(el, 'body')[0]?.textContent ?? '').trim() !== '') return null;
+  const from = el.getAttribute('from');
+  if (from === null) return null;
+  const { bare, resource } = splitFrom(from);
+  if (resource === null) return null;
+  const r = kids(el, 'reactions', NS_REACTIONS)[0];
+  const targetId = r?.getAttribute('id') ?? '';
+  if (r === undefined || targetId === '' || targetId.length > 256) return null;
+  const emojis = cleanReactions(kids(r, 'reaction').slice(0, 20).map((x) => x.textContent ?? ''));
+  return { roomJid: bare, nick: resource, targetId, emojis, delayedAt: delayOf(el) };
+}
+
+function delayOf(el: Element): number | null {
+  const stamp = kids(el, 'delay', NS_DELAY)[0]?.getAttribute('stamp');
+  if (!stamp) return null;
+  const t = Date.parse(stamp);
+  return Number.isNaN(t) ? null : t;
 }
 
 export function buildIqErrorReply(iq: Element): Element {
@@ -133,6 +200,8 @@ export interface ParsedGroupchat {
   id: string | null;
   stanzaId: string | null;
   delayedAt: number | null;
+  /** XEP-0461 reply target id; null when it is not a reply */
+  replyTo: string | null;
 }
 
 export function parseGroupchat(el: Element): ParsedGroupchat | null {
@@ -161,7 +230,9 @@ export function parseGroupchat(el: Element): ParsedGroupchat | null {
     if (!Number.isNaN(t)) delayedAt = t;
   }
 
-  return { roomJid: bare, nick: resource, body, id: el.getAttribute('id'), stanzaId, delayedAt };
+  const replyId = kids(el, 'reply', NS_REPLY)[0]?.getAttribute('id') ?? '';
+  const replyTo = replyId === '' || replyId.length > 256 ? null : replyId;
+  return { roomJid: bare, nick: resource, body, id: el.getAttribute('id'), stanzaId, delayedAt, replyTo };
 }
 
 export const NS_PING = 'urn:xmpp:ping';

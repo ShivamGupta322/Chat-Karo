@@ -2090,3 +2090,15 @@ Read-only token (`permissions: contents: read`); a newer push cancels the run in
 - UI: one line above the composer, "bob is typing…", "bob and carol are typing…", "Several people are typing…". Blocked people and muted rooms show nothing. Not a live region (it would be announced on every pause); the row keeps its height so the log never jumps; the dots animate only without reduced motion.
 - Privacy: the marker carries no text; nothing is stored or logged.
 **Residuals:** presence has no server-side rate limit (`min_presence_interval` unset), as before for statuses; a modified client could flood presence updates. The client sends at most one start/stop pair per 5 s pause.
+
+## ADR-037: Message reactions and replies (XEP-0444, XEP-0461)
+**Date:** 2026-12-14 · **Status:** accepted
+**Context:** users want to react to a message and to answer a specific one. Probe against MongooseIM 6.2.1: a XEP-0444 `<reactions/>` message (bodiless, with a `<store/>` hint) is delivered with a stanza-id, is archived in MAM, and counts toward slow mode (`min_message_interval`, ADR-033) like any groupchat message. A XEP-0461 `<reply/>` on a message with a body is delivered and archived unchanged; the reply id matches the original's room stanza-id.
+**Decision:**
+- Both use the standard extensions, so they are interoperable and survive a reload through MAM. Messages are referenced by their room stanza-id (our `ChatMessage.id`).
+- Reactions: a fixed palette 👍 ❤️ 😂 😮 😢 🙏; anything else received is ignored. Each update is the sender's full set for one message (XEP-0444); the store keeps, per message and nick, the newest set by time, so live and history updates can arrive in any order, and an empty set is kept as a removal so an older update cannot revive it. Our own reactions are shown as echoed by the room, not optimistically.
+- Slow mode: the client treats a reaction like a message, sharing the per-room interval; too soon is refused with the slow-mode message instead of being delayed by the server.
+- Replies: the reply carries `<reply to id/>` without a fallback quote in the body; the bubble shows the original's sender and first 80 characters, as a button that scrolls to it, or "The original message isn't available." when it is not loaded or is from a blocked person. The composer shows "Replying to X" with × and Escape to cancel; the target is dropped on send and on room change.
+- UI: a smiley button per message opens a small toolbar (six emoji and Reply; Escape returns focus); chips under the bubble are toggle buttons with counts. Blocked people's reactions are not counted. Muted or not-joined rooms show no controls.
+- Privacy: reactions and replies carry only message ids and emoji; nothing new is logged.
+**Residuals:** reactions occupy MAM pages, so a page of 50 may hold fewer messages. A reply to a message older than the loaded history shows "not available" until earlier messages are loaded.

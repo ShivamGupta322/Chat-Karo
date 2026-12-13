@@ -5,6 +5,7 @@ import { BlockedList } from "../components/BlockedList";
 import { ConnectionBanner } from "../components/ConnectionBanner";
 import { Composer } from "../components/Composer";
 import { TypingIndicator } from "../components/TypingIndicator";
+import { myReactions } from "../components/MessageExtras";
 import { HistoryStatus } from "../components/HistoryStatus";
 import { MessageList } from "../components/MessageList";
 import { OccupantList } from "../components/OccupantList";
@@ -23,8 +24,9 @@ import {
   HISTORY_TEXT,
   MODERATION_TEXT,
   describeJoinFailure,
+  describeSendError,
 } from "../ui/text";
-import { useXmppClient, type ChatMessage } from "../xmpp";
+import { useXmppClient, type ChatMessage, type SendResult } from "../xmpp";
 
 export function Chat({
   mapTileUrl,
@@ -46,6 +48,21 @@ export function Chat({
   // Which room is muted is a trace of where the user was: kept for this page only (ADR-033).
   const [mutedRooms, setMutedRooms] = useState<readonly string[]>([]);
   const [target, setTarget] = useState<ChatMessage | null>(null);
+  // Replies and reactions (ADR-037). A reply target belongs to one room: dropped when the room changes.
+  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const sendWithReply = (roomJid: string, body: string): SendResult => {
+    const reply =
+      replyTo !== null && replyTo.roomJid === roomJid && replyTo.nick !== null
+        ? { id: replyTo.id, nick: replyTo.nick }
+        : null;
+    const res = reply === null ? client.sendGroupchat(roomJid, body) : client.sendGroupchat(roomJid, body, reply);
+    if (res.ok) {
+      setReplyTo(null);
+      setActionError(null);
+    }
+    return res;
+  };
 
   // geo_service picks the room for the committed cell (ADR-019 D3); the previous room is kept until it answers.
   const cell = area.state.status === "located" ? area.state.cell : null;
@@ -249,6 +266,21 @@ export function Chat({
             <MessageList
               items={current && !muted ? visible : []}
               onOptions={setTarget}
+              reactions={current ? room.reactions : undefined}
+              selfNick={room.nick}
+              isBlocked={(nick) => isBlocked(blocked, nick)}
+              onReact={
+                joined && !muted
+                  ? (message, emoji) => {
+                      if (room.roomJid === null) return;
+                      const mine = myReactions(room.reactions, message.id, room.nick);
+                      const next = mine.includes(emoji) ? mine.filter((e) => e !== emoji) : [...mine, emoji];
+                      const res = client.sendReactions(room.roomJid, message.id, next);
+                      setActionError(res.ok ? null : describeSendError(res.error));
+                    }
+                  : undefined
+              }
+              onReply={joined && !muted ? setReplyTo : undefined}
               busy={current && room.history.loading}
               earlier={
                 joined &&
@@ -286,10 +318,19 @@ export function Chat({
                 onTyping={(typing) => {
                   if (room.roomJid !== null) client.setTyping(room.roomJid, typing);
                 }}
+                replyingTo={
+                  replyTo !== null && current && replyTo.roomJid === room.roomJid && replyTo.nick !== null
+                    ? { nick: replyTo.isOwn ? "yourself" : replyTo.nick, body: replyTo.body }
+                    : null
+                }
+                onCancelReply={() => {
+                  setReplyTo(null);
+                }}
+                actionError={actionError}
                 onSend={(body) =>
                   room.roomJid === null
                     ? { ok: false, error: "not-joined" }
-                    : client.sendGroupchat(room.roomJid, body)
+                    : sendWithReply(room.roomJid, body)
                 }
               />
             </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { describeSendError } from '../ui/text';
+import { REPLY_TEXT, describeSendError } from '../ui/text';
 import { MAX_MESSAGE_LENGTH, type SendResult } from '../xmpp';
 
 export interface ComposerProps {
@@ -9,6 +9,11 @@ export interface ComposerProps {
   onTyping?: (typing: boolean) => void;
   /** How long without a keystroke counts as stopped. */
   typingIdleMs?: number;
+  /** The message being answered (ADR-037); Escape or the × cancels. */
+  replyingTo?: { nick: string; body: string } | null;
+  onCancelReply?: () => void;
+  /** An error from outside the composer (a refused reaction), shown in the same place. */
+  actionError?: string | null;
 }
 
 export const TYPING_IDLE_MS = 5_000;
@@ -18,7 +23,16 @@ export function Composer({
   onSend,
   onTyping,
   typingIdleMs = TYPING_IDLE_MS,
+  replyingTo = null,
+  onCancelReply,
+  actionError = null,
 }: ComposerProps): React.JSX.Element {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const replyKey = replyingTo === null ? null : `${replyingTo.nick}|${replyingTo.body}`;
+  // Choosing Reply moves focus here, ready to type.
+  useEffect(() => {
+    if (replyKey !== null) inputRef.current?.focus();
+  }, [replyKey]);
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const remaining = MAX_MESSAGE_LENGTH - [...text].length;
@@ -71,12 +85,38 @@ export function Composer({
 
   return (
     <form onSubmit={handle} className="grid gap-1" aria-label="Send a message">
+      {replyingTo !== null && (
+        <div className="flex min-w-0 items-center gap-2 rounded-lg border-l-2 border-accent-ink bg-surface-sunken px-3 py-1.5 text-xs text-bubble-meta animate-banner-in">
+          <p className="m-0 min-w-0 flex-1">
+            <span className="block font-semibold text-ink">{REPLY_TEXT.replyingTo(replyingTo.nick)}</span>
+            <span className="block truncate">{replyingTo.body}</span>
+          </p>
+          <button
+            type="button"
+            aria-label={REPLY_TEXT.cancel}
+            onClick={() => {
+              onCancelReply?.();
+              inputRef.current?.focus();
+            }}
+            className="size-8 shrink-0 cursor-pointer rounded-full text-base text-ink-muted hover:bg-surface"
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      )}
       <div className="flex items-center gap-2">
         <label htmlFor="composer-input" className="sr-only">
           Message
         </label>
         <input
           id="composer-input"
+          ref={inputRef}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && replyingTo !== null) {
+              e.preventDefault();
+              onCancelReply?.();
+            }
+          }}
           className="min-w-0 flex-1 min-h-11 rounded-full border border-field bg-surface px-4 py-2 text-ink disabled:bg-surface-sunken"
           placeholder="Message the room…"
           value={text}
@@ -109,9 +149,9 @@ export function Composer({
         </button>
       </div>
       {remaining < 200 && <p className="m-0 text-xs text-ink-muted tabular-nums">{remaining} characters left</p>}
-      {error !== null && (
+      {(error ?? actionError) !== null && (
         <p role="alert" className="m-0 text-sm text-danger">
-          {error}
+          {error ?? actionError}
         </p>
       )}
     </form>

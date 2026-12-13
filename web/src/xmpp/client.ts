@@ -6,9 +6,12 @@ import {
   parseMamFin,
   parseMamResult,
   type MamItem,
+  type MamReaction,
 } from "./mam";
 import {
   buildGroupchat,
+  buildReactions,
+  cleanReactions,
   buildIqErrorReply,
   buildIqResult,
   buildJoinPresence,
@@ -20,6 +23,7 @@ import {
   parseErrorCondition,
   parseGroupchat,
   parseMucPresence,
+  parseReactions,
   type MucPresence,
 } from "./stanzas";
 import type { TransportStatus, XmppTransport } from "./transport";
@@ -31,6 +35,7 @@ import {
   type HistoryDirection,
   type JoinFailure,
   type LeaveReason,
+  type Reaction,
   type SendResult,
   type XmppClient,
   type XmppClientOptions,
@@ -79,7 +84,7 @@ interface TrackedRoom {
     queryId: string;
     direction: HistoryDirection;
     page: number;
-    buffer: MamItem[];
+    buffer: (MamItem | MamReaction)[];
     startMs: number;
   } | null;
   mamTimer: ReturnType<typeof setTimeout> | null;
@@ -613,15 +618,28 @@ export function createXmppClient(
         failHistory(room, direction, "bad-response");
         return;
       }
-      const messages: ChatMessage[] = buffer.map((item) => ({
-        id: item.id,
-        roomJid: room.roomJid,
-        nick: item.nick,
-        body: item.body,
-        sentAt: item.sentAt,
-        isHistory: true,
-        isOwn: item.nick !== null && item.nick === room.nick,
-      }));
+      const messages: ChatMessage[] = [];
+      const reactions: Reaction[] = [];
+      for (const item of buffer) {
+        if ("reaction" in item) {
+          reactions.push({ ...item.reaction, nick: item.nick, at: item.sentAt });
+          continue;
+        }
+        messages.push({
+          id: item.id,
+          roomJid: room.roomJid,
+          nick: item.nick,
+          body: item.body,
+          sentAt: item.sentAt,
+          isHistory: true,
+          isOwn: item.nick !== null && item.nick === room.nick,
+          ...(item.replyTo === undefined ? {} : { replyTo: item.replyTo }),
+        });
+      }
+      // After the page's history-loaded, so the messages they point at are already in place.
+      const emitReactions = (): void => {
+        if (reactions.length > 0) emit({ type: "reactions", roomJid: room.roomJid, reactions });
+      };
       const nextFirst = fin.first ?? buffer[0]?.id ?? null;
       if (cursor.direction === "earlier") {
         // nextFirst === cursor.before: no progress, so stop rather than loop on the same page.
@@ -640,6 +658,7 @@ export function createXmppClient(
           done: true,
           complete,
         });
+        emitReactions();
         return;
       }
       // Earlier pages returned above: they must not move the catch-up anchor.
@@ -659,6 +678,7 @@ export function createXmppClient(
           done: true,
           complete,
         });
+        emitReactions();
         return;
       }
       // fin.last === cursor.after: no progress; stop and report complete (nothing more to fetch).
@@ -677,6 +697,7 @@ export function createXmppClient(
         done,
         complete: fin.complete || stalled,
       });
+      emitReactions();
       if (!done && fin.last !== null) {
         schedulePage(room, { direction: "gap", after: fin.last }, page + 1);
       }
@@ -760,6 +781,13 @@ export function createXmppClient(
       });
       return;
     }
+    const r = parseReactions(el);
+    if (r !== null) {
+      if (r.roomJid !== room.roomJid) return;
+      const { targetId, nick, emojis } = r;
+      emit({ type: "reactions", roomJid: room.roomJid, reactions: [{ targetId, nick, emojis, at: r.delayedAt ?? now() }] });
+      return;
+    }
     const m = parseGroupchat(el);
     if (!m) return;
     const sentAt = m.delayedAt ?? now();
@@ -780,6 +808,7 @@ export function createXmppClient(
         sentAt,
         isHistory: m.delayedAt !== null,
         isOwn: m.nick !== null && m.nick === room.nick,
+        ...(m.replyTo === null ? {} : { replyTo: m.replyTo }),
       },
     });
   }
@@ -932,7 +961,21 @@ export function createXmppClient(
       transport.send(buildStatusPresence(room.roomJid, room.nick, myStatus, typing));
     },
 
-    sendGroupchat(roomJid, body): SendResult {
+    sendReactions(roomJid, targetId, emojis): SendResult {
+      if (state.status !== "connected") return { ok: false, error: "not-connected" };
+      const room = rooms.get(roomJid);
+      if (!room || room.state !== "joined") return { ok: false, error: "not-joined" };
+      // MongooseIM counts a reaction like a message (ADR-037): same per-room interval.
+      const at = now();
+      const since = room.lastSentAt === null ? Infinity : at - room.lastSentAt;
+      if (since >= 0 && since < (options.minSendIntervalMs ?? 0)) return { ok: false, error: "too-fast" };
+      room.lastSentAt = at;
+      const id = newId();
+      transport.send(buildReactions(roomJid, targetId, cleanReactions(emojis), id));
+      return { ok: true, id };
+    },
+
+    sendGroupchat(roomJid, body, replyTo): SendResult {
       const text = body.trim();
       if (text === "") return { ok: false, error: "empty" };
       if ([...text].length > MAX_MESSAGE_LENGTH)
@@ -954,7 +997,7 @@ export function createXmppClient(
         transport.send(buildStatusPresence(room.roomJid, room.nick, myStatus, false));
       }
       const id = newId();
-      transport.send(buildGroupchat(roomJid, text, id));
+      transport.send(buildGroupchat(roomJid, text, id, replyTo));
       return { ok: true, id };
     },
 

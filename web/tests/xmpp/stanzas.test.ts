@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   NS_PING,
   NS_TYPING,
+  parseReactions,
   buildStatusPresence,
   buildGroupchat,
   buildIqResult,
@@ -220,5 +221,25 @@ describe('typing marker (ADR-036)', () => {
     expect(
       typing(`<presence xmlns="jabber:client" type="unavailable" from="r@muc.x/bob"><typing xmlns="${NS_TYPING}"/></presence>`),
     ).toBe(false);
+  });
+});
+
+describe('replies and reactions (ADR-037)', () => {
+  const p = (xml: string): Element => new DOMParser().parseFromString(xml, 'application/xml').documentElement;
+  it('reads a reaction from an occupant: offered emoji only, once each; not from a message with a body', () => {
+    const r = parseReactions(
+      p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0" id="S1"><reaction>😂</reaction><reaction>👍</reaction><reaction>👍</reaction><reaction>💩</reaction></reactions></message>'),
+    );
+    expect(r).toMatchObject({ roomJid: 'r@muc.x', nick: 'bob', targetId: 'S1', emojis: ['👍', '😂'] });
+    expect(parseReactions(p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><body>hi</body><reactions xmlns="urn:xmpp:reactions:0" id="S1"/></message>'))).toBeNull();
+    expect(parseReactions(p('<message xmlns="jabber:client" from="r@muc.x" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0" id="S1"/></message>'))).toBeNull();
+    expect(parseReactions(p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0"/></message>'))).toBeNull();
+  });
+  it('reads a reply reference, and builds one', () => {
+    const m = parseGroupchat(p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><body>re</body><reply xmlns="urn:xmpp:reply:0" id="S1"/></message>'));
+    expect(m?.replyTo).toBe('S1');
+    expect(parseGroupchat(p('<message xmlns="jabber:client" from="r@muc.x/bob" type="groupchat"><body>x</body></message>'))?.replyTo).toBeNull();
+    const built = buildGroupchat('r@muc.x', 're', 'id1', { id: 'S1', nick: 'bob' });
+    expect(built.getElementsByTagNameNS('urn:xmpp:reply:0', 'reply')[0]?.getAttribute('to')).toBe('r@muc.x/bob');
   });
 });

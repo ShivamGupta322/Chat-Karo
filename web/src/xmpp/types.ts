@@ -32,6 +32,21 @@ export interface ChatMessage {
   /** true iff a valid <delay> is present */
   isHistory: boolean;
   isOwn: boolean;
+  /** The id (room stanza-id) of the message this one replies to (XEP-0461, ADR-037). */
+  replyTo?: string;
+}
+
+/** The only reactions offered and accepted (ADR-037); anything else in a reaction is ignored. */
+export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+/** One person's full set of reactions to one message (XEP-0444: each update replaces the last). */
+export interface Reaction {
+  targetId: string;
+  nick: string;
+  emojis: ReactionEmoji[];
+  /** epoch ms; the newest update per (target, nick) wins, whatever order they arrive in */
+  at: number;
 }
 
 export type JoinFailure =
@@ -68,6 +83,8 @@ export type XmppEvent =
   /** Another occupant started or stopped typing. Never emitted for ourselves. Precedes occupant-left. */
   | { type: 'occupant-typing'; roomJid: string; nick: string; typing: boolean }
   | { type: 'message'; message: ChatMessage }
+  /** Reaction updates, live (one) or from a history page (follows its history-loaded). */
+  | { type: 'reactions'; roomJid: string; reactions: Reaction[] }
   | { type: 'message-error'; roomJid: string; condition: string }
   | { type: 'history-loading'; roomJid: string; direction: HistoryDirection }
   | {
@@ -104,7 +121,10 @@ export interface XmppClient {
   setStatus(status: string | null): void;
   /** Tell a joined room whether we are typing (ADR-036). Repeats and calls while not joined are no-ops. */
   setTyping(roomJid: string, typing: boolean): void;
-  sendGroupchat(roomJid: string, body: string): SendResult;
+  /** replyTo: the id of the message answered (ADR-037). */
+  sendGroupchat(roomJid: string, body: string, replyTo?: { id: string; nick: string }): SendResult;
+  /** Our full set of reactions to one message; [] removes them. Counts toward slow mode like a message. */
+  sendReactions(roomJid: string, targetId: string, emojis: readonly ReactionEmoji[]): SendResult;
   /** Re-run history for a joined room after history-failed. No-op if not connected/joined or a query is queued/in flight. */
   retryHistory(roomJid: string): void;
   /** Fetch the page before the oldest loaded history message (24 h window). No-op unless connected, joined,

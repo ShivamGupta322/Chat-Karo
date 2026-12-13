@@ -1,6 +1,13 @@
 import { create } from 'zustand';
 import { describeMessageError, HISTORY_TEXT } from '../ui/text';
-import type { ChatMessage, JoinFailure, LeaveReason, XmppEvent } from '../xmpp/types';
+import type {
+  ChatMessage,
+  JoinFailure,
+  LeaveReason,
+  Reaction,
+  ReactionEmoji,
+  XmppEvent,
+} from '../xmpp/types';
 
 export const MAX_TIMELINE = 500;
 
@@ -32,6 +39,8 @@ export interface RoomState {
   statuses: Readonly<Record<string, string>>;
   /** Other occupants typing right now, sorted (ADR-036). */
   typing: readonly string[];
+  /** Reactions by message id, then by nick: each person's newest full set (ADR-037). */
+  reactions: ReactionMap;
   timeline: TimelineItem[];
   history: RoomHistory;
 }
@@ -47,6 +56,25 @@ const initialHistory: RoomHistory = {
 const NO_STATUSES: Readonly<Record<string, string>> = {};
 const NO_TYPING: readonly string[] = [];
 
+export type ReactionMap = ReadonlyMap<string, ReadonlyMap<string, { emojis: readonly ReactionEmoji[]; at: number }>>;
+const NO_REACTIONS: ReactionMap = new Map();
+
+/** Applies updates in any order: per (message, nick) only a newer one replaces what is there. */
+export function applyReactions(map: ReactionMap, updates: readonly Reaction[]): ReactionMap {
+  let next: Map<string, ReadonlyMap<string, { emojis: readonly ReactionEmoji[]; at: number }>> | null = null;
+  for (const r of updates) {
+    const current = (next ?? map).get(r.targetId);
+    const prev = current?.get(r.nick);
+    if (prev !== undefined && prev.at > r.at) continue;
+    const byNick = new Map(current);
+    // An empty set is kept as a tombstone, so an older update arriving later cannot bring it back.
+    byNick.set(r.nick, { emojis: r.emojis, at: r.at });
+    next ??= new Map(map);
+    next.set(r.targetId, byNick);
+  }
+  return next ?? map;
+}
+
 export const initialRoomState: RoomState = {
   roomJid: null,
   nick: null,
@@ -56,6 +84,7 @@ export const initialRoomState: RoomState = {
   occupants: [],
   statuses: NO_STATUSES,
   typing: NO_TYPING,
+  reactions: NO_REACTIONS,
   timeline: [],
   history: initialHistory,
 };
@@ -190,6 +219,7 @@ function isInitial(s: RoomState): boolean {
     s.leftReason === null &&
     s.occupants.length === 0 &&
     s.timeline.length === 0 &&
+    s.reactions.size === 0 &&
     s.history === initialHistory
   );
 }
@@ -292,6 +322,11 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
     }
     case 'occupant-status': {
       return { ...state, statuses: withStatus(state.statuses, event.nick, event.status) };
+    }
+    case 'reactions': {
+      if (event.roomJid !== state.roomJid) return state;
+      const reactions = applyReactions(state.reactions, event.reactions);
+      return reactions === state.reactions ? state : { ...state, reactions };
     }
     case 'occupant-typing': {
       const has = state.typing.includes(event.nick);

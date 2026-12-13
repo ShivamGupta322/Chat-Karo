@@ -2231,6 +2231,95 @@ describe("history (MAM)", () => {
       }
     });
   });
+
+  it("a history page with replies and reactions: messages first, then one reactions event (ADR-037)", async () => {
+    const ctx = setupH();
+    connect(ctx);
+    joined(ctx);
+    result(ctx, 0, "A1", "first");
+    ctx.t.pushStanza(
+      mamResult({
+        queryId: qid(ctx, 0),
+        id: "A2",
+        stamp: STAMP,
+        from: ROOM,
+        inner: `<message from='${ROOM}/carol' type='groupchat'><body>re</body><reply xmlns='urn:xmpp:reply:0' to='${ROOM}/bob' id='A1'/></message>`,
+      }),
+    );
+    ctx.t.pushStanza(
+      mamResult({
+        queryId: qid(ctx, 0),
+        id: "A3",
+        stamp: STAMP,
+        from: ROOM,
+        inner: `<message from='${ROOM}/carol' type='groupchat'><reactions xmlns='urn:xmpp:reactions:0' id='A1'><reaction>👍</reaction><reaction>💩</reaction></reactions></message>`,
+      }),
+    );
+    await finish(ctx, 0);
+    const [ev] = loaded(ctx);
+    expect(ev?.messages.map((m) => [m.id, m.replyTo ?? null])).toEqual([
+      ["A1", null],
+      ["A2", "A1"],
+    ]);
+    const after = ctx.events.slice(ctx.events.indexOf(ev as XmppEvent) + 1);
+    expect(after).toEqual([
+      { type: "reactions", roomJid: ROOM, reactions: [{ targetId: "A1", nick: "carol", emojis: ["👍"], at: Date.parse(STAMP) }] },
+    ]);
+  });
+});
+
+describe("replies and reactions (ADR-037)", () => {
+  it("sends a reply with its reference, and reactions with the store hint", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    expect(ctx.client.sendGroupchat(ROOM, "yes", { id: "S1", nick: "bob" }).ok).toBe(true);
+    const reply = ctx.t.sent.at(-1);
+    const ref = reply?.getElementsByTagNameNS("urn:xmpp:reply:0", "reply")[0];
+    expect(ref?.getAttribute("id")).toBe("S1");
+    expect(ref?.getAttribute("to")).toBe(`${ROOM}/bob`);
+    ctx.client.sendGroupchat(ROOM2, "x");
+    expect(ctx.client.sendReactions(ROOM, "S1", ["😂", "👍", "😂"]).ok).toBe(true);
+    const r = ctx.t.sent.at(-1);
+    const reactions = r?.getElementsByTagNameNS("urn:xmpp:reactions:0", "reactions")[0];
+    expect(reactions?.getAttribute("id")).toBe("S1");
+    expect(Array.from(reactions?.children ?? []).map((c) => c.textContent)).toEqual(["👍", "😂"]);
+    expect(r?.getElementsByTagNameNS("urn:xmpp:hints", "store")).toHaveLength(1);
+    expect(r?.getElementsByTagName("body")).toHaveLength(0);
+  });
+
+  it("a reaction shares the room's slow mode with messages, and needs a joined room", () => {
+    const t = createFakeTransport();
+    let at = 10_000;
+    const client = createXmppClient(t, { mucDomain: MUC, now: () => at, minSendIntervalMs: 2_000 });
+    const ctx: Ctx = { t, client, events: [] };
+    connect(ctx);
+    expect(client.sendReactions(ROOM, "S1", ["👍"])).toEqual({ ok: false, error: "not-joined" });
+    joined(ctx);
+    expect(client.sendGroupchat(ROOM, "one").ok).toBe(true);
+    at += 1_000;
+    expect(client.sendReactions(ROOM, "S1", ["👍"])).toEqual({ ok: false, error: "too-fast" });
+    at += 1_000;
+    expect(client.sendReactions(ROOM, "S1", ["👍"]).ok).toBe(true);
+    at += 500;
+    expect(client.sendGroupchat(ROOM, "two")).toEqual({ ok: false, error: "too-fast" });
+  });
+
+  it("live: a reaction becomes a reactions event, a reply keeps its reference", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    ctx.t.pushStanza(
+      parse(`<message from="${ROOM}/bob" type="groupchat"><reactions xmlns="urn:xmpp:reactions:0" id="S1"><reaction>❤️</reaction></reactions></message>`),
+    );
+    ctx.t.pushStanza(
+      parse(`<message from="${ROOM}/bob" type="groupchat" id="m2"><body>re</body><reply xmlns="urn:xmpp:reply:0" to="${ROOM}/carol" id="S1"/></message>`),
+    );
+    const reacted = ctx.events.find((e) => e.type === "reactions");
+    expect(reacted).toMatchObject({ roomJid: ROOM, reactions: [{ targetId: "S1", nick: "bob", emojis: ["❤️"] }] });
+    const msg = ctx.events.find((e) => e.type === "message");
+    expect(msg?.type === "message" && msg.message.replyTo).toBe("S1");
+  });
 });
 
 describe("presence status (ADR-032)", () => {

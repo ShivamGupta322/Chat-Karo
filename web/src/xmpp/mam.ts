@@ -1,5 +1,6 @@
 // XEP-0313 (MAM v2) for MUC rooms: pure builders/parsers, no Strophe. Never log what these handle.
-import { NS_DATA, NS_DELAY, parseGroupchat } from './stanzas';
+import { NS_DATA, NS_DELAY, parseGroupchat, parseReactions } from './stanzas';
+import type { ReactionEmoji } from './types';
 import { xmlEl } from './xml';
 
 export const NS_MAM = 'urn:xmpp:mam:2';
@@ -21,6 +22,16 @@ export interface MamItem {
   nick: string | null;
   body: string;
   sentAt: number;
+  /** set only for a reply (ADR-037) */
+  replyTo?: string;
+}
+
+/** An archived reaction update (ADR-037). Pages count it like a message. */
+export interface MamReaction {
+  id: string;
+  nick: string;
+  sentAt: number;
+  reaction: { targetId: string; emojis: ReactionEmoji[] };
 }
 
 function kids(el: Element, localName: string, ns: string): Element[] {
@@ -63,7 +74,7 @@ export function isMamResultMessage(el: Element): boolean {
 export function parseMamResult(
   el: Element,
   expect: { roomJid: string; queryId: string; notBefore: number },
-): MamItem | null {
+): MamItem | MamReaction | null {
   if (el.localName !== 'message') return null;
   if (el.getAttribute('from') !== expect.roomJid) return null;
   const result = kids(el, 'result', NS_MAM)[0];
@@ -79,13 +90,19 @@ export function parseMamResult(
   if (Number.isNaN(sentAt) || sentAt < expect.notBefore) return null;
   const inner = Array.from(forwarded.children).find((c) => c.localName === 'message');
   if (!inner) return null;
-  const m = parseGroupchat(inner);
-  if (!m) return null;
   const from = inner.getAttribute('from');
   if (from === null) return null;
   const { bare, resource } = bareOf(from);
   if (bare !== expect.roomJid) return null;
-  return { id, nick: resource, body: m.body, sentAt };
+  const r = parseReactions(inner);
+  if (r !== null) {
+    return { id, nick: r.nick, sentAt, reaction: { targetId: r.targetId, emojis: r.emojis } };
+  }
+  const m = parseGroupchat(inner);
+  if (!m) return null;
+  return m.replyTo === null
+    ? { id, nick: resource, body: m.body, sentAt }
+    : { id, nick: resource, body: m.body, sentAt, replyTo: m.replyTo };
 }
 
 function textOrNull(el: Element | undefined): string | null {
