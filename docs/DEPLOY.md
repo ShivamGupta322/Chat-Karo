@@ -5,7 +5,8 @@ repository; only ports 80 and 443 are open to the internet.
 
 ## What you need
 
-On Oracle Cloud's free tier? Start with [DEPLOY-ORACLE.md](DEPLOY-ORACLE.md): it sets up the server, then sends you back here.
+On Oracle Cloud's free tier? Start with [DEPLOY-ORACLE.md](DEPLOY-ORACLE.md). On a Google Cloud free trial? Start with
+[DEPLOY-GCP.md](DEPLOY-GCP.md). Both set up the server, then send you back here.
 
 
 - A VPS with 2 GB of memory or more, Docker Engine and the Compose plugin (v2.24 or newer, for `!reset`).
