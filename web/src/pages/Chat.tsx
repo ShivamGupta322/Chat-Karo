@@ -110,7 +110,11 @@ export function Chat({
     else if (room.status === "joined") {
       statusLine = (
         <>
-          You're in <strong className="font-semibold text-ink">{label}</strong>{" "}
+          You're in{" "}
+          {/* Keyed by room: the highlight plays once per area entered. Ink only on accent-soft. */}
+          <strong key={label} className="-mx-1 rounded-md px-1 font-semibold text-ink animate-area-flash">
+            {label}
+          </strong>{" "}
           as {room.nick ?? ""}
         </>
       );
@@ -231,7 +235,7 @@ export function Chat({
 
           <section
             aria-label="Chat"
-            className="min-w-0 rounded-2xl border border-line bg-surface shadow-sm md:flex md:min-h-0 md:flex-1 md:flex-col"
+            className="min-w-0 rounded-2xl border border-line bg-surface shadow-card md:flex md:min-h-0 md:flex-1 md:flex-col"
           >
             {joined && !muted && (
               <HistoryStatus

@@ -32,15 +32,15 @@ export function ConnectionBanner({
       : CONNECTION_TEXT.bannerRetryIn(Math.max(0, Math.ceil((nextAttemptAt - now()) / 1000)));
 
   return (
-    <div className="border-b border-line bg-surface-sunken text-ink">
+    <div className="border-b border-line bg-surface-sunken text-ink animate-banner-in">
       <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-sm sm:px-4">
-        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-warning" />
+        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-warning motion-safe:animate-pulse-dot" />
         {/* Static text only: a live region that changed every second would be announced every second. */}
         <div role="status" className="m-0 flex min-w-0 flex-wrap gap-x-2">
           <span className="font-medium">{CONNECTION_TEXT.bannerLost}</span>
           <span>{CONNECTION_TEXT.bannerAutoRetry}</span>
         </div>
-        <span aria-hidden="true" className="text-bubble-meta">
+        <span aria-hidden="true" className="text-bubble-meta tabular-nums">
           {countdown}
         </span>
         <button

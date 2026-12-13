@@ -64,7 +64,7 @@ export function ReportDialog({
 
   return (
     <div
-      className="fixed inset-0 z-20 grid place-items-center overflow-y-auto bg-ink/40 p-4"
+      className="fixed inset-0 z-20 grid place-items-center overflow-y-auto bg-scrim p-4 animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -74,7 +74,7 @@ export function ReportDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-h`}
-        className="grid w-full max-w-sm gap-4 rounded-2xl border border-line bg-surface p-5 shadow-sm"
+        className="grid w-full max-w-sm gap-4 rounded-2xl border border-line bg-surface p-5 shadow-card animate-dialog-in"
       >
         <h2 id={`${id}-h`} className="m-0 text-base font-semibold [overflow-wrap:anywhere]">
           {MODERATION_TEXT.dialogTitle(nick)}

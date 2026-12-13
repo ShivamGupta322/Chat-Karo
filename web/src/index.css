@@ -1,12 +1,14 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+  /* System stack (ADR-009): no web font, no layout shift, nothing fetched. */
+  --font-sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue",
     Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
 
-  --color-canvas: #f8fafc; /* page background */
+  /* Contrast ratios: ADR-009 amendment (2026-12-13). */
+  --color-canvas: #f5f7f6; /* page background, a hint of teal */
   --color-surface: #ffffff; /* cards, inputs */
-  --color-surface-sunken: #f1f5f9; /* others' bubbles, avatars, chips */
+  --color-surface-sunken: #eef2f1; /* others' bubbles, avatars, chips */
   --color-line: #e2e8f0; /* decorative borders/dividers only */
   --color-field: #64748b; /* input borders (non-text 3:1) */
   --color-ink: #0f172a; /* body text */
@@ -17,29 +19,82 @@
   --color-on-accent: #ffffff; /* text on accent */
   --color-on-accent-muted: #ccfbf1; /* time/meta inside own bubble */
   --color-accent-ink: #0f766e; /* accent-coloured text, links, focus ring */
+  --color-accent-soft: #ccfbf1; /* highlight behind ink text only */
+  --color-scrim: rgb(15 23 42 / 0.45); /* behind dialogs */
   --color-danger: #b91c1c;
   --color-success: #15803d;
   --color-warning: #b45309;
+
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.06), 0 4px 12px -4px rgb(15 23 42 / 0.08);
+
+  /* Motion: opacity and transform only, so nothing shifts layout. */
+  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
+  --animate-message-in: message-in 160ms var(--ease-snappy) both;
+  --animate-dialog-in: dialog-in 180ms var(--ease-snappy) both;
+  --animate-fade-in: fade-in 150ms var(--ease-snappy) both;
+  --animate-banner-in: banner-in 200ms var(--ease-snappy) both;
+  --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
+  --animate-area-flash: area-flash 1.2s ease-out both;
+
+  @keyframes message-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes banner-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+  @keyframes pulse-dot {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  @keyframes area-flash {
+    from {
+      background-color: var(--color-accent-soft);
+    }
+    to {
+      background-color: transparent;
+    }
+  }
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-canvas: #0f172a;
-    --color-surface: #1e293b;
-    --color-surface-sunken: #334155;
-    --color-line: #334155;
-    --color-field: #64748b;
+    --color-canvas: #0b1220;
+    --color-surface: #151f32;
+    --color-surface-sunken: #243247;
+    --color-line: #2a3850;
+    --color-field: #7c8ba1;
     --color-ink: #f1f5f9;
     --color-ink-muted: #94a3b8;
     --color-bubble-meta: #cbd5e1;
-    --color-accent: #0f766e;
-    --color-accent-strong: #115e59;
-    --color-on-accent: #ffffff;
-    --color-on-accent-muted: #ccfbf1;
+    --color-accent: #2dd4bf; /* bright teal: the old #0f766e was 1.9:1 against the sunken track */
+    --color-accent-strong: #5eead4;
+    --color-on-accent: #042f2e; /* dark text on the bright accent */
+    --color-on-accent-muted: #0f3f3c;
     --color-accent-ink: #5eead4;
+    --color-accent-soft: #134e4a; /* ink only on it, never ink-muted */
+    --color-scrim: rgb(2 6 23 / 0.72);
     --color-danger: #fca5a5;
     --color-success: #86efac;
     --color-warning: #fcd34d;
+    --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.04);
   }
 }
 
@@ -69,6 +124,19 @@
     *::after {
       transition-duration: 0.01ms !important;
       animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
     }
+  }
+}
+
+@layer components {
+  /* A soft accent glow behind the welcome card; the card itself stays opaque. */
+  .bg-welcome {
+    background-image: radial-gradient(
+      60rem 30rem at 50% -10%,
+      color-mix(in oklab, var(--color-accent) 14%, transparent),
+      transparent 70%
+    );
   }
 }

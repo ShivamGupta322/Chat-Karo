@@ -24,7 +24,7 @@ export function OccupantList({
   return (
     <section
       aria-labelledby="occupants-h"
-      className="rounded-2xl border border-line bg-surface p-3 shadow-sm sm:p-4"
+      className="rounded-2xl border border-line bg-surface p-3 shadow-card sm:p-4"
     >
       <h2 id="occupants-h" className="m-0 mb-2 text-sm font-semibold">
         People here <span aria-hidden="true">·</span> {occupants.length}

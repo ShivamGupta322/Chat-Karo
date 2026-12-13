@@ -4,9 +4,9 @@ import type { ConnectionState } from '../xmpp';
 const VIEW = {
   idle: { text: 'Offline', dot: 'bg-ink-muted' },
   disconnected: { text: 'Offline', dot: 'bg-ink-muted' },
-  connecting: { text: 'Connecting…', dot: 'bg-warning' },
+  connecting: { text: 'Connecting…', dot: 'bg-warning motion-safe:animate-pulse-dot' },
   connected: { text: 'Online', dot: 'bg-success' },
-  reconnecting: { text: CONNECTION_TEXT.statusReconnecting, dot: 'bg-warning' },
+  reconnecting: { text: CONNECTION_TEXT.statusReconnecting, dot: 'bg-warning motion-safe:animate-pulse-dot' },
   disconnecting: { text: 'Signing out…', dot: 'bg-warning' },
 } satisfies Record<ConnectionState['status'], { text: string; dot: string }>;
 

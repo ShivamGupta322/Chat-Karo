@@ -74,7 +74,7 @@ export function DevLocationPicker({
 
   return (
     <details
-      className="rounded-2xl border border-line bg-surface p-3 shadow-sm sm:p-4"
+      className="rounded-2xl border border-line bg-surface p-3 shadow-card sm:p-4"
       onToggle={(e) => {
         setOpen(e.currentTarget.open);
       }}

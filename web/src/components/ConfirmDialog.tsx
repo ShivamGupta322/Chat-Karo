@@ -61,7 +61,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-20 grid place-items-center bg-ink/40 p-4"
+      className="fixed inset-0 z-20 grid place-items-center bg-scrim p-4 animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -71,7 +71,7 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={bodyId}
-        className="grid w-full max-w-sm gap-4 rounded-2xl border border-line bg-surface p-5 shadow-sm"
+        className="grid w-full max-w-sm gap-4 rounded-2xl border border-line bg-surface p-5 shadow-card animate-dialog-in"
       >
         <h2 id={titleId} className="m-0 text-base font-semibold">
           {title}

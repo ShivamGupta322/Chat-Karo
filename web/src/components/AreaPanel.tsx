@@ -20,9 +20,9 @@ export interface AreaPanelProps {
 }
 
 const PRIMARY =
-  'rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-strong';
+  'rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-strong cursor-pointer transition-[background-color,transform] duration-150 ease-snappy active:scale-[0.97]';
 const SECONDARY =
-  'rounded-lg border border-field bg-surface px-4 py-2 text-sm font-medium hover:bg-surface-sunken';
+  'rounded-lg border border-field bg-surface px-4 py-2 text-sm font-medium hover:bg-surface-sunken cursor-pointer transition-[background-color,transform] duration-150 ease-snappy active:scale-[0.97]';
 
 /** The message, whether to offer an action, and which one. No state exposes anything but an area code. */
 type Action = 'share' | 'try-again' | 'switch' | 'retry-assign' | null;
@@ -137,7 +137,7 @@ export function AreaPanel({
       ref={panelRef}
       tabIndex={-1}
       aria-labelledby="area-h"
-      className="grid gap-2 rounded-2xl border border-line bg-surface p-3 shadow-sm sm:p-4"
+      className="grid gap-2 rounded-2xl border border-line bg-surface p-3 shadow-card sm:p-4"
     >
       <h2 id="area-h" className="m-0 text-sm font-semibold">
         {AREA_TEXT.heading}

@@ -32,7 +32,7 @@ export function Composer({ disabled, onSend }: ComposerProps): React.JSX.Element
         </label>
         <input
           id="composer-input"
-          className="min-w-0 flex-1 rounded-full border border-field bg-surface px-4 py-2 text-ink disabled:bg-surface-sunken"
+          className="min-w-0 flex-1 min-h-11 rounded-full border border-field bg-surface px-4 py-2 text-ink disabled:bg-surface-sunken"
           placeholder="Message the room…"
           value={text}
           disabled={disabled}
@@ -44,7 +44,7 @@ export function Composer({ disabled, onSend }: ComposerProps): React.JSX.Element
         <button
           type="submit"
           disabled={disabled}
-          className="inline-flex shrink-0 items-center gap-2 rounded-full bg-accent px-4 py-2 font-medium text-on-accent hover:bg-accent-strong disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-2 min-h-11 cursor-pointer rounded-full bg-accent px-4 py-2 font-medium text-on-accent transition-[background-color,transform] duration-150 ease-snappy hover:bg-accent-strong active:scale-[0.97] disabled:cursor-default disabled:opacity-50"
         >
           <svg
             viewBox="0 0 24 24"
@@ -62,7 +62,7 @@ export function Composer({ disabled, onSend }: ComposerProps): React.JSX.Element
           <span className="sr-only sm:not-sr-only">Send</span>
         </button>
       </div>
-      {remaining < 200 && <p className="m-0 text-xs text-ink-muted">{remaining} characters left</p>}
+      {remaining < 200 && <p className="m-0 text-xs text-ink-muted tabular-nums">{remaining} characters left</p>}
       {error !== null && (
         <p role="alert" className="m-0 text-sm text-danger">
           {error}

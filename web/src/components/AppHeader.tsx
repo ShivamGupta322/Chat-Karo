@@ -12,7 +12,7 @@ export interface AppHeaderProps {
 
 export function AppHeader({ connection, name, onSignOut }: AppHeaderProps): React.JSX.Element {
   return (
-    <header className="sticky top-0 z-10 border-b border-line bg-surface">
+    <header className="sticky top-0 z-10 border-b border-line bg-surface/85 backdrop-blur-md supports-[backdrop-filter]:bg-surface/75">
       <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-2 sm:px-4">
         <h1 className="m-0">
           <Wordmark />

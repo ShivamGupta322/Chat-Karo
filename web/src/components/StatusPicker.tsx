@@ -23,7 +23,7 @@ export function StatusPicker({
   return (
     <section
       aria-labelledby={`${inputId}-h`}
-      className="mt-3 grid gap-2 rounded-2xl border border-line bg-surface p-3 shadow-sm sm:p-4"
+      className="mt-3 grid gap-2 rounded-2xl border border-line bg-surface p-3 shadow-card sm:p-4"
     >
       <h2 id={`${inputId}-h`} className="m-0 text-sm font-semibold">
         {STATUS_TEXT.heading}
@@ -38,7 +38,7 @@ export function StatusPicker({
               // Pressing the current one again takes it off.
               onChange(preset === status ? null : preset);
             }}
-            className="rounded-full border border-field px-3 py-1 text-xs aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:text-on-accent"
+            className="cursor-pointer rounded-full border border-field px-3 py-1 text-xs transition-colors duration-150 ease-snappy hover:bg-surface-sunken active:scale-[0.97] aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:text-on-accent"
           >
             {preset}
           </button>
@@ -57,7 +57,7 @@ export function StatusPicker({
           onChange={(e) => {
             setDraft(e.target.value);
           }}
-          className="w-full min-w-0 rounded-lg border border-field bg-surface px-3 py-1.5 text-sm text-ink placeholder:text-ink-muted"
+          className="w-full min-w-0 rounded-lg border border-field bg-surface px-3 py-1.5 text-base text-ink placeholder:text-ink-muted sm:text-sm"
         />
         <button
           type="submit"

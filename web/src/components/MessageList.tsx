@@ -18,6 +18,13 @@ export interface MessageListProps {
 
 const NEAR_BOTTOM_PX = 80;
 
+
+/** Bubbles in a run from one sender read as one stack: the corners on the sender's side stay tight. */
+function bubbleCorners(own: boolean, continuation: boolean): string {
+  if (own) return continuation ? 'rounded-r-md' : 'rounded-br-md';
+  return continuation ? 'rounded-l-md' : 'rounded-bl-md';
+}
+
 function time(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
@@ -40,12 +47,12 @@ function MessageRow({
       data-own={own ? 'true' : 'false'}
       data-continuation={row.continuation ? 'true' : 'false'}
       title={new Date(m.sentAt).toLocaleString()}
-      className={`flex ${own ? 'justify-end' : 'justify-start'} ${row.continuation ? '' : 'mt-2 first:mt-0'}`}
+      className={`flex animate-message-in ${own ? 'justify-end' : 'justify-start'} ${row.continuation ? '' : 'mt-2 first:mt-0'}`}
     >
       <div
-        className={`max-w-[85%] rounded-2xl px-3 py-2 sm:max-w-[75%] ${
-          own ? 'bg-accent text-on-accent' : 'bg-surface-sunken text-ink'
-        }`}
+        className={`max-w-[85%] rounded-2xl px-3 py-2 leading-snug sm:max-w-[75%] ${
+          own ? 'bg-accent text-on-accent shadow-sm' : 'bg-surface-sunken text-ink'
+        } ${bubbleCorners(own, row.continuation)}`}
       >
         {row.continuation ? (
           <span className="sr-only">
@@ -58,7 +65,7 @@ function MessageRow({
             }`}
           >
             <span className="font-semibold">{who}</span>
-            <time dateTime={new Date(m.sentAt).toISOString()}>{hhmm}</time>
+            <time className="tabular-nums" dateTime={new Date(m.sentAt).toISOString()}>{hhmm}</time>
           </p>
         )}
         <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
@@ -70,7 +77,7 @@ function MessageRow({
           onClick={() => {
             onOptions(m);
           }}
-          className="ml-1 size-7 shrink-0 self-center rounded-full text-ink-muted hover:bg-surface-sunken"
+          className="ml-1 size-9 shrink-0 cursor-pointer self-center rounded-full text-ink-muted transition-colors duration-150 hover:bg-surface-sunken sm:size-7"
         >
           <span aria-hidden="true">⋯</span>
         </button>

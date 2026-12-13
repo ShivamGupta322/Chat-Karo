@@ -28,7 +28,7 @@ export function Wordmark({ className }: { className?: string }): React.JSX.Eleme
   return (
     <span className={`inline-flex items-center gap-2 ${className ?? ''}`}>
       <LogoMark className="size-7 shrink-0" />
-      <span className="text-lg font-semibold tracking-tight">Nearby</span>
+      <span className="text-xl font-bold tracking-tight">Nearby</span>
     </span>
   );
 }

@@ -21,7 +21,7 @@ export function RangePicker({
         {RANGES.map((r) => (
           <label
             key={r}
-            className="relative grid min-w-0 cursor-pointer justify-items-center rounded-md px-1 py-1.5 text-center text-xs font-medium has-checked:bg-accent has-checked:text-on-accent has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent-ink sm:text-sm"
+            className="relative grid min-w-0 cursor-pointer justify-items-center rounded-md px-1 py-1.5 text-center text-xs font-medium transition-colors duration-150 ease-snappy has-checked:bg-accent has-checked:text-on-accent has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent-ink sm:text-sm"
           >
             <input
               type="radio"

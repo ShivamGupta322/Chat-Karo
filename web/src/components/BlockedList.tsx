@@ -10,7 +10,7 @@ export function BlockedList({
 }): React.JSX.Element | null {
   if (blocked.length === 0) return null;
   return (
-    <details className="mt-3 rounded-2xl border border-line bg-surface p-3 text-sm shadow-sm sm:p-4">
+    <details className="mt-3 rounded-2xl border border-line bg-surface p-3 text-sm shadow-card sm:p-4">
       <summary className="cursor-pointer font-semibold">
         {MODERATION_TEXT.blockedPeople(blocked.length)}
       </summary>

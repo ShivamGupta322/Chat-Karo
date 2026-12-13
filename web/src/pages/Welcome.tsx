@@ -24,16 +24,16 @@ export type WelcomeProps =
   | { view: 'connecting'; nickname: string; onCancel: () => void };
 
 const INPUT =
-  'w-full min-w-0 rounded-lg border border-field bg-surface px-3 py-2 text-ink';
+  'w-full min-w-0 min-h-11 rounded-lg border border-field bg-surface px-3 py-2 text-ink';
 const PRIMARY =
-  'rounded-lg bg-accent px-3 py-2 font-medium text-on-accent hover:bg-accent-strong aria-disabled:opacity-50';
+  'rounded-lg bg-accent px-3 py-2 font-medium text-on-accent hover:bg-accent-strong aria-disabled:opacity-50 min-h-11 cursor-pointer transition-[background-color,transform] duration-150 ease-snappy active:scale-[0.97]';
 const SECONDARY =
-  'rounded-lg border border-field bg-surface px-3 py-2 text-sm font-medium text-ink hover:bg-surface-sunken aria-disabled:opacity-50';
+  'rounded-lg border border-field bg-surface px-3 py-2 text-sm font-medium text-ink hover:bg-surface-sunken aria-disabled:opacity-50 min-h-11 cursor-pointer transition-[background-color,transform] duration-150 ease-snappy active:scale-[0.97]';
 
 function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
-    <main className="mx-auto grid min-h-dvh max-w-md content-center p-4">
-      <div className="grid gap-5 rounded-2xl border border-line bg-surface p-6 shadow-sm">
+    <main className="bg-welcome mx-auto grid min-h-dvh max-w-md content-center p-4">
+      <div className="grid gap-5 rounded-2xl border border-line bg-surface p-6 shadow-card animate-dialog-in">
         <div className="grid gap-1">
           <h1 className="m-0">
             <Wordmark />
