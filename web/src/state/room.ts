@@ -30,6 +30,8 @@ export interface RoomState {
   occupants: string[];
   /** Short status by nick, only for occupants who set one. */
   statuses: Readonly<Record<string, string>>;
+  /** Other occupants typing right now, sorted (ADR-036). */
+  typing: readonly string[];
   timeline: TimelineItem[];
   history: RoomHistory;
 }
@@ -43,6 +45,7 @@ const initialHistory: RoomHistory = {
 };
 
 const NO_STATUSES: Readonly<Record<string, string>> = {};
+const NO_TYPING: readonly string[] = [];
 
 export const initialRoomState: RoomState = {
   roomJid: null,
@@ -52,6 +55,7 @@ export const initialRoomState: RoomState = {
   leftReason: null,
   occupants: [],
   statuses: NO_STATUSES,
+  typing: NO_TYPING,
   timeline: [],
   history: initialHistory,
 };
@@ -212,6 +216,8 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
           status: 'joining',
           failure: null,
           leftReason: null,
+          // A rejoin starts from fresh presences; whoever is still typing says so again.
+          typing: NO_TYPING,
           history: resetInFlight(state.history),
         };
       }
@@ -255,6 +261,7 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
             : { reason: event.reason },
         occupants: [],
         statuses: NO_STATUSES,
+        typing: NO_TYPING,
       };
     case 'room-suspended':
       return {
@@ -262,6 +269,7 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
         status: 'reconnecting',
         occupants: [],
         statuses: NO_STATUSES,
+        typing: NO_TYPING,
         history: resetInFlight(state.history),
       };
     case 'room-left':
@@ -271,6 +279,7 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
         leftReason: event.reason,
         occupants: [],
         statuses: NO_STATUSES,
+        typing: NO_TYPING,
         history:
           state.history.earlier === 'idle' ? state.history : { ...state.history, earlier: 'idle' },
       };
@@ -284,11 +293,22 @@ export function reduceRoom(state: RoomState, event: XmppEvent): RoomState {
     case 'occupant-status': {
       return { ...state, statuses: withStatus(state.statuses, event.nick, event.status) };
     }
+    case 'occupant-typing': {
+      const has = state.typing.includes(event.nick);
+      if (has === event.typing) return state;
+      const typing = event.typing
+        ? [...state.typing, event.nick].sort((a, b) => a.localeCompare(b))
+        : state.typing.filter((n) => n !== event.nick);
+      return { ...state, typing: typing.length === 0 ? NO_TYPING : typing };
+    }
     case 'occupant-left': {
       const statuses = withStatus(state.statuses, event.nick, null);
       const occupants = state.occupants.filter((n) => n !== event.nick);
-      if (state.status !== 'joined') return { ...state, occupants, statuses };
-      return { ...state, occupants, statuses, ...append(state, [notice(`${event.nick} left`, event.nick)]) };
+      const typing = state.typing.includes(event.nick)
+        ? state.typing.filter((n) => n !== event.nick)
+        : state.typing;
+      if (state.status !== 'joined') return { ...state, occupants, statuses, typing };
+      return { ...state, occupants, statuses, typing, ...append(state, [notice(`${event.nick} left`, event.nick)]) };
     }
     case 'history-loading': {
       const h = state.history;

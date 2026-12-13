@@ -1,16 +1,60 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { describeSendError } from '../ui/text';
 import { MAX_MESSAGE_LENGTH, type SendResult } from '../xmpp';
 
 export interface ComposerProps {
   disabled: boolean;
   onSend: (body: string) => SendResult;
+  /** Called when we start typing and when we stop (ADR-036): at most once per change of state. */
+  onTyping?: (typing: boolean) => void;
+  /** How long without a keystroke counts as stopped. */
+  typingIdleMs?: number;
 }
 
-export function Composer({ disabled, onSend }: ComposerProps): React.JSX.Element {
+export const TYPING_IDLE_MS = 5_000;
+
+export function Composer({
+  disabled,
+  onSend,
+  onTyping,
+  typingIdleMs = TYPING_IDLE_MS,
+}: ComposerProps): React.JSX.Element {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const remaining = MAX_MESSAGE_LENGTH - [...text].length;
+
+  // Typing is signalled from event handlers only, so a re-render never sends anything.
+  const typing = useRef(false);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onTypingRef = useRef(onTyping);
+  onTypingRef.current = onTyping;
+
+  const stopTyping = (): void => {
+    if (idleTimer.current !== null) clearTimeout(idleTimer.current);
+    idleTimer.current = null;
+    if (!typing.current) return;
+    typing.current = false;
+    onTypingRef.current?.(false);
+  };
+
+  const noteKeystroke = (value: string): void => {
+    if (value.trim() === '') {
+      stopTyping();
+      return;
+    }
+    if (!typing.current) {
+      typing.current = true;
+      onTypingRef.current?.(true);
+    }
+    if (idleTimer.current !== null) clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(stopTyping, typingIdleMs);
+  };
+
+  // Disabled (left, muted, offline) or gone: no longer typing anywhere.
+  useEffect(() => {
+    if (disabled) stopTyping();
+  }, [disabled]); // stopTyping only touches refs
+  useEffect(() => stopTyping, []); // unmount only
 
   const handle = (e: FormEvent): void => {
     e.preventDefault();
@@ -19,6 +63,7 @@ export function Composer({ disabled, onSend }: ComposerProps): React.JSX.Element
     if (res.ok) {
       setText('');
       setError(null);
+      stopTyping(); // the client already told the room; this only resets our side
     } else {
       setError(describeSendError(res.error));
     }
@@ -39,6 +84,7 @@ export function Composer({ disabled, onSend }: ComposerProps): React.JSX.Element
           autoComplete="off"
           onChange={(e) => {
             setText(e.target.value);
+            if (!disabled) noteKeystroke(e.target.value);
           }}
         />
         <button

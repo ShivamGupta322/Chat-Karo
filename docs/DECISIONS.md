@@ -2079,3 +2079,14 @@ Read-only token (`permissions: contents: read`); a newer push cancels the run in
 - **Typography:** wordmark `text-xl font-bold`, bubbles `leading-snug`, `tabular-nums` on times and countdowns; the status input is 16px on phones (iOS zoomed on focus at 14px).
 - **Touch:** 44px minimum height on the welcome and composer controls; the message options button is 36px on phones.
 **Checked:** typecheck, lint, 1457 web tests unchanged and passing; welcome and chat screens viewed in light and dark mode on the dev server, no console errors. Not checked in the browser: the dialogs' animation and scrim (they need a second user's message to open).
+
+## ADR-036 — Typing indicator over presence, not XEP-0085
+**Status:** Accepted (2026-12-13; the user chose the transport after the probe below).
+**Context:** The standard way is XEP-0085 chat states: bodiless `<message type="groupchat">` with `<composing/>`. A probe against MongooseIM 6.2.1 (two throwaway users in the test-spot room) showed that slow mode (`min_message_interval = 2`, ADR-033) counts those messages: a `<composing/>` followed by a body 100 ms later delayed the body by 2 s, and a third stanza within 2 s was refused with `resource-constraint`. Chat states are not archived by MAM (checked: no bodiless rows).
+**Decision:**
+- "Is typing" is a child `<typing xmlns="urn:chaterl:typing"/>` of the occupant's room presence, sent with the current `<status/>` (a presence replaces the previous one). MUC forwards unknown presence children unchanged; presence is not counted by slow mode (probe: three body messages each 100 ms after a typing presence arrived as fast as without one). Not interoperable: other XMPP clients ignore the marker.
+- Sender (`Composer`): typing starts on the first non-blank keystroke and stops after 5 s without one, when the text is cleared, on send, when the composer is disabled (left, muted, offline) or unmounted. The client sends a presence only when the state changes, and before a message it sends "stopped" first, so the indicator never outlives the message. A rejoin starts as not typing.
+- Receiver: `occupant-typing` events (never for ourselves; "stopped" precedes `occupant-left`); the room store keeps a sorted `typing` list, cleared on rejoin, suspend, leave and room change.
+- UI: one line above the composer, "bob is typing…", "bob and carol are typing…", "Several people are typing…". Blocked people and muted rooms show nothing. Not a live region (it would be announced on every pause); the row keeps its height so the log never jumps; the dots animate only without reduced motion.
+- Privacy: the marker carries no text; nothing is stored or logged.
+**Residuals:** presence has no server-side rate limit (`min_presence_interval` unset), as before for statuses; a modified client could flood presence updates. The client sends at most one start/stop pair per 5 s pause.

@@ -7,6 +7,11 @@ export const NS_STANZAS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
 export const NS_DELAY = 'urn:xmpp:delay';
 export const NS_SID = 'urn:xmpp:sid:0';
 export const NS_DATA = 'jabber:x:data';
+/**
+ * "Is typing" marker inside a room presence (ADR-036). Not XEP-0085: MongooseIM's slow mode
+ * (min_message_interval) counts bodiless chat-state messages, so they delayed or refused real ones.
+ */
+export const NS_TYPING = 'urn:chaterl:typing';
 
 export function buildPresence(): Element {
   return xmlEl('presence');
@@ -27,9 +32,17 @@ export function buildJoinPresence(
   ]);
 }
 
-/** Changes the status shown in a room already joined (no <x/>: not a join). */
-export function buildStatusPresence(roomJid: string, nick: string, status: string | null): Element {
-  return xmlEl('presence', { to: `${roomJid}/${nick}` }, statusKids(status));
+/** Changes the status (and typing marker) shown in a room already joined (no <x/>: not a join). */
+export function buildStatusPresence(
+  roomJid: string,
+  nick: string,
+  status: string | null,
+  typing = false,
+): Element {
+  return xmlEl('presence', { to: `${roomJid}/${nick}` }, [
+    ...statusKids(status),
+    ...(typing ? [xmlEl('typing', { xmlns: NS_TYPING })] : []),
+  ]);
 }
 
 export function buildLeavePresence(roomJid: string, nick: string): Element {
@@ -69,6 +82,8 @@ export interface MucPresence {
   statusCodes: ReadonlySet<string>;
   /** The occupant's short status (the <status/> text), cleaned; null = none. */
   status: string | null;
+  /** The occupant is typing (our own marker, ADR-036). Only ever true for 'available'. */
+  typing: boolean;
   errorCondition?: string;
 }
 
@@ -105,6 +120,7 @@ export function parseMucPresence(el: Element): MucPresence | null {
     kind: isError ? 'error' : type === 'unavailable' ? 'unavailable' : 'available',
     statusCodes: codes,
     status: normalizeStatus(kids(el, 'status')[0]?.textContent ?? ''),
+    typing: !isError && type === null && kids(el, 'typing', NS_TYPING).length > 0,
   };
   if (isError) result.errorCondition = parseErrorCondition(el);
   return result;

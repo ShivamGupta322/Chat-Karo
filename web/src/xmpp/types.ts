@@ -65,6 +65,8 @@ export type XmppEvent =
   | { type: 'occupant-left'; roomJid: string; nick: string }
   /** An occupant's (or our own) short status changed; null = none. Follows occupant-joined. */
   | { type: 'occupant-status'; roomJid: string; nick: string; status: string | null }
+  /** Another occupant started or stopped typing. Never emitted for ourselves. Precedes occupant-left. */
+  | { type: 'occupant-typing'; roomJid: string; nick: string; typing: boolean }
   | { type: 'message'; message: ChatMessage }
   | { type: 'message-error'; roomJid: string; condition: string }
   | { type: 'history-loading'; roomJid: string; direction: HistoryDirection }
@@ -100,6 +102,8 @@ export interface XmppClient {
   leaveRoom(roomJid: string): void;
   /** The short status shown next to our name, in this room and the next ones, until sign-out. null clears it. */
   setStatus(status: string | null): void;
+  /** Tell a joined room whether we are typing (ADR-036). Repeats and calls while not joined are no-ops. */
+  setTyping(roomJid: string, typing: boolean): void;
   sendGroupchat(roomJid: string, body: string): SendResult;
   /** Re-run history for a joined room after history-failed. No-op if not connected/joined or a query is queued/in flight. */
   retryHistory(roomJid: string): void;

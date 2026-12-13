@@ -53,6 +53,10 @@ interface TrackedRoom {
   statuses: Map<string, string>;
   /** Our own status as last sent to this room. */
   sentStatus: string | null;
+  /** Whether our last presence here said we were typing. */
+  sentTyping: boolean;
+  /** Other occupants currently typing. */
+  typing: Set<string>;
   /** When we last sent a message here. */
   lastSentAt: number | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -217,6 +221,8 @@ export function createXmppClient(
 
   function sendJoin(room: TrackedRoom): void {
     room.sentStatus = myStatus;
+    room.sentTyping = false;
+    room.typing.clear();
     transport.send(buildJoinPresence(room.roomJid, room.nick, 0, myStatus));
     emit({ type: "room-joining", roomJid: room.roomJid, nick: room.nick });
     startJoinTimer(room);
@@ -225,7 +231,14 @@ export function createXmppClient(
   function sendStatus(room: TrackedRoom): void {
     if (room.sentStatus === myStatus) return;
     room.sentStatus = myStatus;
-    transport.send(buildStatusPresence(room.roomJid, room.nick, myStatus));
+    transport.send(buildStatusPresence(room.roomJid, room.nick, myStatus, room.sentTyping));
+  }
+
+  function noteTyping(room: TrackedRoom, nick: string, typing: boolean): void {
+    if (room.typing.has(nick) === typing) return;
+    if (typing) room.typing.add(nick);
+    else room.typing.delete(nick);
+    emit({ type: "occupant-typing", roomJid: room.roomJid, nick, typing });
   }
 
   function noteStatus(room: TrackedRoom, nick: string, status: string | null): void {
@@ -418,6 +431,7 @@ export function createXmppClient(
         });
       }
       noteStatus(room, p.nick, p.status);
+      noteTyping(room, p.nick, p.typing);
       return;
     }
     if (p.kind === "unavailable" && isSelf && p.statusCodes.has("321")) {
@@ -683,9 +697,11 @@ export function createXmppClient(
         });
       }
       noteStatus(room, isSelf ? room.nick : p.nick, p.status);
+      if (!isSelf) noteTyping(room, p.nick, p.typing);
       return;
     }
     if (!isSelf) {
+      noteTyping(room, p.nick, false);
       room.statuses.delete(p.nick);
       if (room.occupants.delete(p.nick)) {
         emit({ type: "occupant-left", roomJid: room.roomJid, nick: p.nick });
@@ -874,6 +890,8 @@ export function createXmppClient(
         occupants: new Set(),
         statuses: new Map(),
         sentStatus: null,
+        sentTyping: false,
+        typing: new Set(),
         lastSentAt: null,
         timer: null,
         lastSeenId: null,
@@ -906,6 +924,14 @@ export function createXmppClient(
       }
     },
 
+    setTyping(roomJid, typing) {
+      if (state.status !== "connected") return;
+      const room = rooms.get(roomJid);
+      if (!room || room.state !== "joined" || room.sentTyping === typing) return;
+      room.sentTyping = typing;
+      transport.send(buildStatusPresence(room.roomJid, room.nick, myStatus, typing));
+    },
+
     sendGroupchat(roomJid, body): SendResult {
       const text = body.trim();
       if (text === "") return { ok: false, error: "empty" };
@@ -922,6 +948,11 @@ export function createXmppClient(
       if (since >= 0 && since < (options.minSendIntervalMs ?? 0))
         return { ok: false, error: "too-fast" };
       room.lastSentAt = at;
+      if (room.sentTyping) {
+        // Presence is not counted by slow mode, so stopping first costs the message nothing.
+        room.sentTyping = false;
+        transport.send(buildStatusPresence(room.roomJid, room.nick, myStatus, false));
+      }
       const id = newId();
       transport.send(buildGroupchat(roomJid, text, id));
       return { ok: true, id };

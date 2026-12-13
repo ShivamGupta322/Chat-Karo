@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   NS_PING,
+  NS_TYPING,
+  buildStatusPresence,
   buildGroupchat,
   buildIqResult,
   buildPing,
@@ -199,5 +201,24 @@ describe('XEP-0199 ping stanzas', () => {
     expect(el.getAttribute('id')).toBe('p1');
     expect(el.getAttribute('to')).toBe('chaterl.localhost');
     expect(el.children).toHaveLength(0);
+  });
+});
+
+describe('typing marker (ADR-036)', () => {
+  const p = (xml: string): Element => new DOMParser().parseFromString(xml, 'application/xml').documentElement;
+  it('is built only when typing, next to the status', () => {
+    const on = buildStatusPresence('r@muc.x', 'alice', 'Hi', true);
+    expect(on.getElementsByTagName('status')[0]?.textContent).toBe('Hi');
+    expect(on.getElementsByTagNameNS(NS_TYPING, 'typing')).toHaveLength(1);
+    expect(buildStatusPresence('r@muc.x', 'alice', null).children).toHaveLength(0);
+  });
+  it('is read only from an available presence in our namespace', () => {
+    const typing = (xml: string): boolean | undefined => parseMucPresence(p(xml))?.typing;
+    expect(typing(`<presence xmlns="jabber:client" from="r@muc.x/bob"><typing xmlns="${NS_TYPING}"/></presence>`)).toBe(true);
+    expect(typing('<presence xmlns="jabber:client" from="r@muc.x/bob"/>')).toBe(false);
+    expect(typing('<presence xmlns="jabber:client" from="r@muc.x/bob"><typing xmlns="urn:other"/></presence>')).toBe(false);
+    expect(
+      typing(`<presence xmlns="jabber:client" type="unavailable" from="r@muc.x/bob"><typing xmlns="${NS_TYPING}"/></presence>`),
+    ).toBe(false);
   });
 });

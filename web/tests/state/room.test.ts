@@ -772,3 +772,32 @@ describe('statuses (ADR-032)', () => {
     expect(({} as Record<string, unknown>).x).toBeUndefined();
   });
 });
+
+describe('typing (ADR-036)', () => {
+  const typing = (nick: string, on: boolean, roomJid = A): XmppEvent => ({
+    type: 'occupant-typing',
+    roomJid,
+    nick,
+    typing: on,
+  });
+
+  it('keeps a sorted list without repeats, and drops a nick when it stops or leaves', () => {
+    const base = [joining(A), typing('carol', true), typing('bob', true), typing('bob', true)];
+    expect(run(base).typing).toEqual(['bob', 'carol']);
+    expect(run([...base, typing('bob', false)]).typing).toEqual(['carol']);
+    expect(run([...base, { type: 'occupant-left', roomJid: A, nick: 'carol' }]).typing).toEqual(['bob']);
+    const s = run(base);
+    expect(reduceRoom(s, typing('bob', true))).toBe(s);
+    expect(reduceRoom(s, typing('dave', false))).toBe(s);
+  });
+
+  it('is cleared by a rejoin, a suspend, leaving or another room, and ignores other rooms', () => {
+    const base = [joining(A), typing('bob', true)];
+    expect(run([...base, joining(A)]).typing).toEqual([]);
+    expect(run([...base, { type: 'room-suspended', roomJid: A }]).typing).toEqual([]);
+    expect(run([...base, { type: 'room-left', roomJid: A, reason: 'self' }]).typing).toEqual([]);
+    expect(run([...base, joining(B)]).typing).toEqual([]);
+    expect(run([joining(A), typing('bob', true, B)]).typing).toEqual([]);
+    expect(run(base).timeline).toEqual([]);
+  });
+});

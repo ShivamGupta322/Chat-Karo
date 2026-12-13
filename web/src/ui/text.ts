@@ -174,6 +174,14 @@ export const STATUS_TEXT = {
   current: (status: string) => `Everyone here sees: ${status}`,
 } as const;
 
+/** "Is typing" line above the composer (ADR-036). Names only; never more than two. */
+export function describeTyping(nicks: readonly string[]): string | null {
+  if (nicks.length === 0) return null;
+  if (nicks.length === 1) return `${nicks[0]} is typing…`;
+  if (nicks.length === 2) return `${nicks[0]} and ${nicks[1]} are typing…`;
+  return 'Several people are typing…';
+}
+
 export const RANGE_TEXT = {
   legend: 'Chat with people within',
   name: { block: 'Block', neighbourhood: 'Neighborhood', area: 'Area' },

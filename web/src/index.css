@@ -35,6 +35,7 @@
   --animate-banner-in: banner-in 200ms var(--ease-snappy) both;
   --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
   --animate-area-flash: area-flash 1.2s ease-out both;
+  --animate-typing-dot: typing-dot 1.2s ease-in-out infinite;
 
   @keyframes message-in {
     from {
@@ -62,6 +63,18 @@
   @keyframes pulse-dot {
     50% {
       opacity: 0.35;
+    }
+  }
+  @keyframes typing-dot {
+    0%,
+    60%,
+    100% {
+      opacity: 0.35;
+      transform: translateY(0);
+    }
+    30% {
+      opacity: 1;
+      transform: translateY(-2px);
     }
   }
   @keyframes area-flash {

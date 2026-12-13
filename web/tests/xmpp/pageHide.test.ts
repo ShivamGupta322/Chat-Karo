@@ -11,6 +11,7 @@ function fakeClient(state: ConnectionState): { client: XmppClient; disconnect: (
     joinRoom: vi.fn(),
     leaveRoom: vi.fn(),
     setStatus: vi.fn(),
+    setTyping: vi.fn(),
     sendGroupchat: (): SendResult => ({ ok: false, error: 'not-joined' }),
     subscribe: vi.fn(() => () => undefined),
     wake: vi.fn(),

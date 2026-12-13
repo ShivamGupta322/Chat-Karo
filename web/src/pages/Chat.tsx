@@ -4,6 +4,7 @@ import { AreaPanel } from "../components/AreaPanel";
 import { BlockedList } from "../components/BlockedList";
 import { ConnectionBanner } from "../components/ConnectionBanner";
 import { Composer } from "../components/Composer";
+import { TypingIndicator } from "../components/TypingIndicator";
 import { HistoryStatus } from "../components/HistoryStatus";
 import { MessageList } from "../components/MessageList";
 import { OccupantList } from "../components/OccupantList";
@@ -271,9 +272,20 @@ export function Chat({
                     : emptyText
               }
             />
+            {/* Blocked people and muted rooms show no typing either (ADR-036). */}
+            <TypingIndicator
+              nicks={
+                current && joined && !muted
+                  ? room.typing.filter((n) => n !== room.nick && !isBlocked(blocked, n))
+                  : []
+              }
+            />
             <div className="border-t border-line p-3 sm:p-4">
               <Composer
                 disabled={!joined || muted}
+                onTyping={(typing) => {
+                  if (room.roomJid !== null) client.setTyping(room.roomJid, typing);
+                }}
                 onSend={(body) =>
                   room.roomJid === null
                     ? { ok: false, error: "not-joined" }

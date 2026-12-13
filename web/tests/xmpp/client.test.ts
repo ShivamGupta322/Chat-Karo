@@ -2327,3 +2327,86 @@ describe("slow mode (ADR-033)", () => {
     expect(client.sendGroupchat(ROOM, "three").ok).toBe(true);
   });
 });
+
+describe("typing (ADR-036)", () => {
+  const TYPING = '<typing xmlns="urn:chaterl:typing"/>';
+  const presence = (nick: string, inner = "", type = ""): Element =>
+    parse(
+      `<presence from="${ROOM}/${nick}"${type === "" ? "" : ` type="${type}"`}>${inner}<x xmlns="http://jabber.org/protocol/muc#user"/></presence>`,
+    );
+  // What we sent to the room, in order: "join", "typing", "idle" (presence) or "msg:<body>".
+  const sentLog = (t: FakeTransport, to = `${ROOM}/alice`): string[] =>
+    t.sent.flatMap((e) => {
+      if (e.localName === "message") return [`msg:${e.getElementsByTagName("body")[0]?.textContent ?? ""}`];
+      if (e.localName !== "presence" || e.getAttribute("to") !== to) return [];
+      if (e.getElementsByTagName("x").length > 0) return ["join"];
+      if (e.getAttribute("type") === "unavailable") return ["leave"];
+      const typing = Array.from(e.children).some(
+        (c) => c.localName === "typing" && c.namespaceURI === "urn:chaterl:typing",
+      );
+      const status = e.getElementsByTagName("status")[0]?.textContent;
+      return [`${typing ? "typing" : "idle"}${status === undefined ? "" : `|${status}`}`];
+    });
+  const typingEvents = (events: XmppEvent[]): string[] =>
+    events.flatMap((e) =>
+      e.type === "occupant-typing" ? [`${e.nick}:${e.typing ? "on" : "off"}`] : e.type === "occupant-left" ? [`${e.nick}:left`] : [],
+    );
+
+  it("tells a joined room once per change, keeping our status", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    ctx.client.setStatus("Just arrived");
+    ctx.client.setTyping(ROOM, true);
+    ctx.client.setTyping(ROOM, true);
+    ctx.client.setTyping(ROOM, false);
+    ctx.client.setTyping(ROOM, false);
+    expect(sentLog(ctx.t)).toEqual(["join", "idle|Just arrived", "typing|Just arrived", "idle|Just arrived"]);
+  });
+
+  it("does nothing for a room not joined or while offline", () => {
+    const ctx = setup();
+    connect(ctx);
+    ctx.client.joinRoom(ROOM, "alice");
+    ctx.client.setTyping(ROOM, true); // still joining
+    ctx.client.setTyping(ROOM2, true); // never joined
+    expect(sentLog(ctx.t)).toEqual(["join"]);
+    expect(sentLog(ctx.t, `${ROOM2}/alice`)).toEqual([]);
+  });
+
+  it("stops typing just before a message, never after it, and a status change keeps the typing marker", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    ctx.client.setTyping(ROOM, true);
+    ctx.client.setStatus("Leaving soon");
+    expect(ctx.client.sendGroupchat(ROOM, "hello").ok).toBe(true);
+    ctx.client.setTyping(ROOM, false); // the composer's own reset: already off
+    expect(sentLog(ctx.t)).toEqual(["join", "typing", "typing|Leaving soon", "idle|Leaving soon", "msg:hello"]);
+  });
+
+  it("a rejoin starts as not typing", () => {
+    const ctx = setup();
+    connect(ctx);
+    joined(ctx);
+    ctx.client.setTyping(ROOM, true);
+    ctx.client.leaveRoom(ROOM);
+    joined(ctx);
+    ctx.client.setTyping(ROOM, true);
+    expect(sentLog(ctx.t).filter((x) => x !== "join")).toEqual(["typing", "leave", "typing"]);
+  });
+
+  it("reports others typing on change only, never ourselves, and clears it before they leave", () => {
+    const ctx = setup();
+    connect(ctx);
+    ctx.client.joinRoom(ROOM, "alice");
+    ctx.t.pushStanza(presence("bob", TYPING)); // already typing while we join
+    ctx.t.pushStanza(parse(`<presence from="${ROOM}/alice">${TYPING}<x xmlns="http://jabber.org/protocol/muc#user"><status code="110"/></x></presence>`));
+    ctx.t.pushStanza(presence("bob", TYPING));
+    ctx.t.pushStanza(presence("bob", "<status>Leaving soon</status>"));
+    ctx.t.pushStanza(presence("carol", TYPING));
+    ctx.t.pushStanza(presence("carol", "", "unavailable"));
+    ctx.t.pushStanza(presence("dave", '<typing xmlns="urn:other"/>'));
+    expect(typingEvents(ctx.events)).toEqual(["bob:on", "bob:off", "carol:on", "carol:off", "carol:left"]);
+  });
+});
