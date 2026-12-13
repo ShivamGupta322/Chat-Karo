@@ -5,6 +5,9 @@ repository; only ports 80 and 443 are open to the internet.
 
 ## What you need
 
+On Oracle Cloud's free tier? Start with [DEPLOY-ORACLE.md](DEPLOY-ORACLE.md): it sets up the server, then sends you back here.
+
+
 - A VPS with 2 GB of memory or more, Docker Engine and the Compose plugin (v2.24 or newer, for `!reset`).
 - A domain name, for example `chat.example.com`, with an `A` (and `AAAA`, if the server has IPv6) record pointing at the VPS.
 - Ports 80 and 443 (TCP, and 443/UDP for HTTP/3) open in the server's firewall. Nothing else needs to be open.
